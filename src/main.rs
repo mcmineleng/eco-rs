@@ -532,6 +532,11 @@ fn resolve_target(addr: &str) -> Result<server::ClientTarget, String> {
         Ok(server::ClientTarget::Unix(PathBuf::from(format!(
             "/{path}"
         ))))
+    } else if addr.starts_with('/') {
+        // 裸路径（无 unix: 前缀）按 Unix socket 处理，
+        // 与 DEFAULT_CTL_SOCK=/run/qxeco/control.sock 及默认 UDS 监听对齐，
+        // 避免被误当 TCP 造成 WS 握手 "HTTP format error"。
+        Ok(server::ClientTarget::Unix(PathBuf::from(addr)))
     } else {
         Ok(server::ClientTarget::Tcp(addr.to_string()))
     }
