@@ -41,9 +41,13 @@ pub fn init_i18n() {
     let _ = set_locale_dir(&[dir.to_string_lossy().into_owned()]);
     let _ = set_domain(DOMAIN);
 
-    let sys = get_system_locale();
-    let sys = sys.trim();
-    let is_c = sys.is_empty() || sys == "C" || sys == "POSIX";
+    let is_c = match get_system_locale() {
+        Some(s) => {
+            let s = s.trim();
+            s.is_empty() || s == "C" || s == "POSIX"
+        }
+        None => true,
+    };
     USE_BUILTIN.store(is_c, Ordering::Relaxed);
 }
 
