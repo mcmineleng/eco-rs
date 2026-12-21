@@ -11,6 +11,8 @@ use serde_json::{json, Value};
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, UnixListener, UnixStream};
+use tokio_tungstenite::connect_async;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tokio_tungstenite::accept_hdr_async;
@@ -329,9 +331,9 @@ pub struct Broadcast {
 /// `uid` for `method` (respecting the per-subscription event type filter).
 pub fn broadcast_event(state: &AppState, broadcast: Broadcast) {
     let notification = json!({
-        "jsonrpc": "2.0",
-        "method": broadcast.method,
-        "params": broadcast.params,
+        "api_version": "2.0",
+        "action": broadcast.method,
+        "data": broadcast.params,
     });
     let text = match serde_json::to_string(&notification) {
         Ok(text) => text,
@@ -873,4 +875,67 @@ mod tests {
             ListenerKind::Tcp("0.0.0.0:1234".parse().unwrap())
         );
     }
+}
+// ---------------- 控制客户端 (ctl) ----------------
+
+/// ctl 连接目标
+#[derive(Debug, Clone)]
+pub enum ClientTarget {
+    Tcp(String),
+    Unix(PathBuf),
+}
+
+/// 以客户端身份连接服务端, 发送一条已序列化好的请求文本, 等待并返回响应文本(解析为 JSON)。
+/// `token` 为 Some 时带上 `Authorization: Bearer <token>` 头; 空 token 不带头(服务端允许空 token)。
+pub async fn client_request(
+    target: ClientTarget,
+    token: Option<&str>,
+    request_text: &str,
+) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
+    match target {
+        ClientTarget::Tcp(addr) => {
+            let url = format!("ws://{addr}");
+            let mut req = url.clone().into_client_request()?;
+            if let Some(t) = token.filter(|s| !s.is_empty()) {
+                let hv = format!("Bearer {t}").parse().map_err(|_| "无效的 token")?;
+                req.headers_mut().insert(header::AUTHORIZATION, hv);
+            }
+            let (ws, _) = connect_async(req).await?;
+            let (mut sink, mut incoming) = ws.split();
+            sink.send(Message::Text(request_text.to_string())).await?;
+            read_one_response(&mut incoming).await
+        }
+        ClientTarget::Unix(path) => {
+            use tokio_tungstenite::tungstenite::stream::MaybeTlsStream;
+            let sock = UnixStream::connect(&path).await?;
+            let mut req = "ws://localhost/".into_client_request()?;
+            if let Some(t) = token.filter(|s| !s.is_empty()) {
+                let hv = format!("Bearer {t}").parse().map_err(|_| "无效的 token")?;
+                req.headers_mut().insert(header::AUTHORIZATION, hv);
+            }
+            let (ws, _) = connect_async(MaybeTlsStream::Plain(sock)).await?;
+            let (mut sink, mut incoming) = ws.split();
+            sink.send(Message::Text(request_text.to_string())).await?;
+            read_one_response(&mut incoming).await
+        }
+    }
+}
+
+async fn read_one_response(
+    incoming: &mut (impl StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin),
+) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
+    while let Some(frame) = incoming.next().await {
+        match frame? {
+            Message::Text(t) => {
+                let v: Value = serde_json::from_str(&t)?;
+                return Ok(v);
+            }
+            Message::Ping(_) => {
+                // 客户端侧短期使用, 忽略
+            }
+            Message::Close(_) => return Err("连接已关闭且未收到响应".into()),
+            _ => {}
+        }
+    }
+    Err("连接结束且未收到响应".into())
 }

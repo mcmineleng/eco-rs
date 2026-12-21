@@ -7,7 +7,7 @@ use rand::rngs::OsRng;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub const DEFAULT_UDS_PATH: &str = "/run/economy/control.sock";
+pub const DEFAULT_UDS_PATH: &str = "/run/qxeco/control.sock";
 pub const DEFAULT_TOKEN_LENGTH: usize = 48;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,7 +66,7 @@ impl Config {
         vec![DEFAULT_UDS_PATH.to_string()]
     }
 
-    fn validate(&self) -> Result<(), ConfigError> {
+    pub fn validate(&self) -> Result<(), ConfigError> {
         let kind = self.storage.kind.trim().to_ascii_lowercase();
         if kind != "sqlite" && kind != "json" {
             return Err(ConfigError::Invalid(format!(

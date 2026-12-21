@@ -305,6 +305,9 @@ impl Storage for JsonStorage {
         if let Some(names) = update.display_names {
             currency.display_names.extend(names);
         }
+        if let Some(desc) = update.description {
+            currency.description.extend(desc);
+        }
         if let Some(symbol) = update.symbol {
             currency.symbol = symbol;
         }
@@ -792,6 +795,7 @@ mod tests {
         Currency {
             id: "star".to_string(),
             display_names: HashMap::from([("zh_CN".to_string(), "星星币".to_string())]),
+            description: HashMap::new(),
             symbol: "⭐".to_string(),
             decimals: 0,
             created_at: now(),

@@ -16,9 +16,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     
     // Send a currency.list request
     let list_request = r#"{
-        "jsonrpc": "2.0",
-        "method": "currency.list",
-        "params": {},
+        "api_version": "2.0",
+        "action": "currency.list",
+        "data": {},
         "id": "test-1"
     }"#;
     

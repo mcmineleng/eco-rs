@@ -25,9 +25,9 @@ async fn test_tcp_connection() -> Result<(), Box<dyn std::error::Error>> {
     
     // Send a currency.list request
     let list_request = r#"{
-        "jsonrpc": "2.0",
-        "method": "currency.list",
-        "params": {},
+        "api_version": "2.0",
+        "action": "currency.list",
+        "data": {},
         "id": 1
     }"#;
     

@@ -13,6 +13,11 @@ pub struct Currency {
     pub id: String,
     #[serde(default)]
     pub display_names: HashMap<String, String>,
+    /// Multi-language description. Key is a locale tag (e.g. "zh", "en"),
+    /// value is free text. Newlines / tabs / escapes are allowed, but TTY
+    /// control characters are rejected (see `validate_description`).
+    #[serde(default)]
+    pub description: HashMap<String, String>,
     #[serde(default)]
     pub symbol: String,
     #[serde(default)]
@@ -28,6 +33,8 @@ pub struct CurrencyUpdate {
     pub new_id: Option<String>,
     /// Entries in this map are merged into the existing `display_names`.
     pub display_names: Option<HashMap<String, String>>,
+    /// Entries in this map are merged into the existing `description`.
+    pub description: Option<HashMap<String, String>>,
     pub symbol: Option<String>,
     pub decimals: Option<u8>,
 }
@@ -36,6 +43,7 @@ impl CurrencyUpdate {
     pub fn is_empty(&self) -> bool {
         self.new_id.is_none()
             && self.display_names.is_none()
+            && self.description.is_none()
             && self.symbol.is_none()
             && self.decimals.is_none()
     }

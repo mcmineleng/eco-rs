@@ -20,9 +20,9 @@ async def test_server():
             
             # Send currency.list request
             request = {
-                "jsonrpc": "2.0",
-                "method": "currency.list",
-                "params": {},
+                "api_version": "2.0",
+                "action": "currency.list",
+                "data": {},
                 "id": str(uuid.uuid4())
             }
             

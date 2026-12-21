@@ -19,7 +19,7 @@ use crate::storage::{
 };
 
 const SELECT_CURRENCY: &str =
-    "SELECT id, display_names, symbol, decimals, created_at, total_supply FROM currencies";
+    "SELECT id, display_names, description, symbol, decimals, created_at, total_supply FROM currencies";
 
 const SELECT_ACCOUNT: &str =
     "SELECT uid, currency, balance, frozen, created_at FROM accounts";
@@ -83,6 +83,7 @@ impl SqliteStorage {
             CREATE TABLE IF NOT EXISTS currencies (
                 id TEXT PRIMARY KEY NOT NULL,
                 display_names TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '{}',
                 symbol TEXT NOT NULL,
                 decimals INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL,
@@ -140,6 +141,13 @@ impl SqliteStorage {
                 .await
                 .map_err(db)?;
         }
+        // Best-effort migration: add `description` to pre-existing tables.
+        // Ignored when the column already exists.
+        let _ = sqlx::query(
+            "ALTER TABLE currencies ADD COLUMN description TEXT NOT NULL DEFAULT '{}'",
+        )
+        .execute(&self.pool)
+        .await;
         Ok(())
     }
 
@@ -176,6 +184,8 @@ fn row_to_currency(row: &SqliteRow) -> Result<Currency, StorageError> {
     let id: String = row.try_get("id").map_err(db)?;
     let names_json: String = row.try_get("display_names").map_err(db)?;
     let display_names = serde_json::from_str(&names_json)?;
+    let desc_json: String = row.try_get("description").map_err(db)?;
+    let description = serde_json::from_str(&desc_json)?;
     let symbol: String = row.try_get("symbol").map_err(db)?;
     let decimals_raw: i64 = row.try_get("decimals").map_err(db)?;
     let decimals = u8::try_from(decimals_raw).map_err(|_| {
@@ -186,6 +196,7 @@ fn row_to_currency(row: &SqliteRow) -> Result<Currency, StorageError> {
     Ok(Currency {
         id,
         display_names,
+        description,
         symbol,
         decimals,
         created_at,
@@ -435,6 +446,7 @@ impl Storage for SqliteStorage {
     async fn create_currency(&self, currency: Currency) -> Result<Currency, StorageError> {
         validate_currency_id(&currency.id)?;
         let names = serde_json::to_string(&currency.display_names)?;
+        let desc = serde_json::to_string(&currency.description)?;
         let mut tx = self.begin_immediate().await?;
 
         if currency_exists(&mut tx, &currency.id).await? {
@@ -442,11 +454,12 @@ impl Storage for SqliteStorage {
         }
 
         let insert = sqlx::query(
-            "INSERT INTO currencies (id, display_names, symbol, decimals, created_at, total_supply) \
-             VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO currencies (id, display_names, description, symbol, decimals, created_at, total_supply) \
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&currency.id)
         .bind(names)
+        .bind(desc)
         .bind(&currency.symbol)
         .bind(i64::from(currency.decimals))
         .bind(currency.created_at)
@@ -545,6 +558,9 @@ impl Storage for SqliteStorage {
         if let Some(names) = update.display_names {
             updated.display_names.extend(names);
         }
+        if let Some(desc) = update.description {
+            updated.description.extend(desc);
+        }
         if let Some(symbol) = update.symbol {
             updated.symbol = symbol;
         }
@@ -553,10 +569,12 @@ impl Storage for SqliteStorage {
         }
 
         let names = serde_json::to_string(&updated.display_names)?;
+        let desc = serde_json::to_string(&updated.description)?;
         sqlx::query(
-            "UPDATE currencies SET display_names = ?, symbol = ?, decimals = ? WHERE id = ?",
+            "UPDATE currencies SET display_names = ?, description = ?, symbol = ?, decimals = ? WHERE id = ?",
         )
         .bind(names)
+        .bind(desc)
         .bind(&updated.symbol)
         .bind(i64::from(updated.decimals))
         .bind(&updated.id)
@@ -1049,6 +1067,7 @@ mod tests {
         Currency {
             id: "star".to_string(),
             display_names: HashMap::from([("zh_CN".to_string(), "星星币".to_string())]),
+            description: HashMap::new(),
             symbol: "⭐".to_string(),
             decimals: 0,
             created_at: now(),

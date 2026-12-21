@@ -4,17 +4,34 @@ use std::time::Duration;
 
 use economy_server::auth::AuthManager;
 use economy_server::bind::BindBus;
-use economy_server::config;
+use economy_server::config::{self, Config};
 use economy_server::server::{self, AppState};
 use economy_server::storage;
 use tokio::sync::watch;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
+const DEFAULT_CTL_SOCK: &str = "/run/qxeco/control.sock";
+
 #[tokio::main]
 async fn main() {
     init_tracing();
-    if let Err(err) = run().await {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match Mode::parse(&args) {
+        Ok(Mode::Help) => {
+            print_help();
+            Ok(())
+        }
+        Ok(Mode::Server { opts }) => run_server(opts, false).await,
+        Ok(Mode::StartServer { opts }) => run_server(opts, true).await,
+        Ok(Mode::Ctl { address, rest }) => run_ctl(address, rest).await,
+        Err(msg) => {
+            eprintln!("qxeco: {msg}");
+            eprintln!("运行 `qxeco --help` 查看用法");
+            std::process::exit(2);
+        }
+    };
+    if let Err(err) = result {
         error!(error = %err, "fatal error");
         eprintln!("fatal: {err}");
         std::process::exit(1);
@@ -23,7 +40,7 @@ async fn main() {
 
 fn init_tracing() {
     let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("economy_server=info,tower_http=warn,sqlx=warn"));
+        .unwrap_or_else(|_| EnvFilter::new("qxeco=info,tower_http=warn,sqlx=warn"));
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_target(false)
@@ -32,28 +49,219 @@ fn init_tracing() {
         .try_init();
 }
 
-async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let Some(config_path) = resolve_config_path()? else {
+// ---------------- CLI 解析 ----------------
+
+enum Mode {
+    Help,
+    Server { opts: ServerOpts },
+    StartServer { opts: ServerOpts },
+    Ctl { address: Option<String>, rest: Vec<String> },
+}
+
+#[derive(Default)]
+struct ServerOpts {
+    config_path: Option<PathBuf>,
+    overrides: Vec<(String, String)>,
+}
+
+impl Mode {
+    fn parse(args: &[String]) -> Result<Mode, String> {
+        if args.first().map(|s| s.as_str()) == Some("--help")
+            || args.first().map(|s| s.as_str()) == Some("-h")
+        {
+            return Ok(Mode::Help);
+        }
+
+        // 找到模式长选项的位置；没找到则默认 ctl。
+        let mut idx = 0;
+        while idx < args.len() {
+            let a = args[idx].as_str();
+            if a == "--server" || a == "--start-server" {
+                let start_server = a == "--start-server";
+                let mut opts = ServerOpts::default();
+                idx += 1;
+                // --config / --config=<path> / --config-<key>=<val> 只认紧跟在后面的
+                while idx < args.len() {
+                    let cur = args[idx].as_str();
+                    if cur == "--config" {
+                        let v = args.get(idx + 1).ok_or("--config 需要一个路径参数")?.clone();
+                        opts.config_path = Some(PathBuf::from(v));
+                        idx += 2;
+                    } else if let Some(rest) = cur.strip_prefix("--config=") {
+                        opts.config_path = Some(PathBuf::from(rest));
+                        idx += 1;
+                    } else if let Some(kv) = cur.strip_prefix("--config-") {
+                        let (k, v) = kv.split_once('=').ok_or_else(|| {
+                            format!("{cur} 格式应为 --config-<key>=<值>")
+                        })?;
+                        if k.trim().is_empty() {
+                            return Err("--config-<key> 的 key 不能为空".into());
+                        }
+                        opts.overrides.push((k.to_string(), v.to_string()));
+                        idx += 1;
+                    } else {
+                        break;
+                    }
+                }
+                return Ok(if start_server {
+                    Mode::StartServer { opts }
+                } else {
+                    Mode::Server { opts }
+                });
+            } else if a == "--ctl" {
+                // --ctl [子命令...]，其后可跟 --address
+                return parse_ctl(&args[idx + 1..]);
+            } else {
+                idx += 1;
+            }
+        }
+        // 没有任何模式长选项 -> 默认 ctl
+        parse_ctl(args)
+    }
+}
+
+fn parse_ctl(args: &[String]) -> Result<Mode, String> {
+    let mut address: Option<String> = None;
+    let mut rest: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "--address" {
+            let v = args.get(i + 1).ok_or("--address 需要一个地址参数")?.clone();
+            address = Some(v);
+            i += 2;
+        } else if let Some(v) = a.strip_prefix("--address=") {
+            address = Some(v.to_string());
+            i += 1;
+        } else {
+            rest.push(args[i].clone());
+            i += 1;
+        }
+    }
+    Ok(Mode::Ctl { address, rest })
+}
+
+fn print_help() {
+    println!(
+        "qxeco - 经济系统服务 (服务端 + 控制客户端)\n\
+         \n用法:\n\
+         \  qxeco --server [--config <path>] [--config-<key>=<值>...]   前台启动服务端\n\
+         \  qxeco --start-server [--config <path>] [--config-<key>=<值>...]\n\
+         \                                                            后台启动服务端(孤儿进程)后退出\n\
+         \  qxeco --ctl [--address <addr>] <子命令> [参数...]          控制客户端\n\
+         \  qxeco <子命令> [参数...]                                   等同于 --ctl\n\
+         \n服务端参数(必须紧跟在 --server/--start-server 之后):\n\
+         \  --config <path>            指定 config.json 路径\n\
+         \  --config-<key>=<值>       本次启动覆盖配置项, 可多次\n\
+         \     例: --config-server.listeners=[\"127.0.0.1:12345\"]\n\
+         \         --config-auth.token=abc\n\
+         \n客户端:\n\
+         \  --address <addr>          连接地址, 默认 unix:{DEFAULT_CTL_SOCK}\n\
+         \     TCP:  127.0.0.1:12345\n\
+         \     Unix: unix:/tmp/123456.sock  或  unix:///tmp/123456.sock\n\
+         \n子命令一览:\n\
+         \  currency list\n\
+         \  currency get <id>\n\
+         \  currency create <id> [symbol] [decimals]\n\
+         \  currency set-main <id>\n\
+         \  currency update <id> [--symbol S] [--decimals N]\n\
+         \  currency delete <id>\n\
+         \  balance <uid> [currency]\n\
+         \  mint <to> <amount> [currency]\n\
+         \  burn <from> <amount> [currency]\n\
+         \  transfer <from> <to> <amount> [currency]\n\
+         \  tx <uid> [currency] [limit]\n\
+         \  subscribe <uid>\n\
+         \  unsubscribe <uid>\n\
+         \  bind initiate <uid>\n\
+         \  bind confirm <code>\n\
+         \  raw <json>                直接发送一条原始请求\n\
+         \n环境变量: ECONOMY_CONFIG(默认配置路径), RUST_LOG\n"
+    );
+}
+
+// ---------------- 服务端 ----------------
+
+struct Resolved {
+    config_path: PathBuf,
+    cfg: Config,
+}
+
+fn resolve_config(opts: &ServerOpts) -> Result<Resolved, Box<dyn std::error::Error>> {
+    let config_path = opts
+        .config_path
+        .clone()
+        .or_else(|| std::env::var("ECONOMY_CONFIG").ok().filter(|s| !s.trim().is_empty()).map(PathBuf::from))
+        .unwrap_or_else(|| std::env::current_dir().unwrap().join("config").join("config.json"));
+
+    let mut cfg = config::load_or_init(&config_path)?;
+    for (k, v) in &opts.overrides {
+        apply_override(&mut cfg, k, v)?;
+    }
+    cfg.validate().map_err(|e| format!("配置校验失败: {e}"))?;
+    Ok(Resolved { config_path, cfg })
+}
+
+/// 把 --config-<key>=<值> 合并进配置。值优先按 JSON 解析(支持数组/对象/数字/布尔),
+/// 解析失败则当作字符串。key 支持点分路径, 如 server.listeners。
+fn apply_override(cfg: &mut Config, key: &str, raw: &str) -> Result<(), String> {
+    let val: serde_json::Value = serde_json::from_str(raw).unwrap_or_else(|_| serde_json::Value::String(raw.to_string()));
+    let mut obj = serde_json::to_value(cfg.clone()).map_err(|e| format!("配置序列化失败: {e}"))?;
+    {
+        let mut cursor = &mut obj;
+        let parts: Vec<&str> = key.split('.').collect();
+        for (i, part) in parts.iter().enumerate() {
+            if i + 1 == parts.len() {
+                if let Some(map) = cursor.as_object_mut() {
+                    map.insert(part.to_string(), val.clone());
+                } else {
+                    return Err(format!("配置路径 {key} 的父级不是对象"));
+                }
+            } else {
+                if cursor.get(*part).is_none() {
+                    cursor
+                        .as_object_mut()
+                        .ok_or_else(|| format!("配置路径 {key} 的父级不是对象"))?
+                        .insert(part.to_string(), serde_json::Value::Object(Default::default()));
+                }
+                cursor = cursor
+                    .as_object_mut()
+                    .ok_or_else(|| format!("配置路径 {key} 的父级不是对象"))?
+                    .get_mut(*part)
+                    .ok_or_else(|| format!("配置路径 {key} 不存在"))?;
+            }
+        }
+    }
+    *cfg = serde_json::from_value(obj).map_err(|e| format!("覆盖配置 {key} 失败: {e}"))?;
+    Ok(())
+}
+
+async fn run_server(
+    opts: ServerOpts,
+    daemonize: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let resolved = resolve_config(&opts)?;
+    let cfg = resolved.cfg;
+
+    if daemonize {
+        let pid = daemon_spawn(&opts)?;
+        // 父进程: 已派生出孤儿进程, 直接退出
+        println!(
+            "qxeco: 服务端已在后台启动 (pid: {pid}, config: {})",
+            resolved.config_path.display()
+        );
         return Ok(());
-    };
+    }
 
-    // The default layout always has config/ and data/ directories.
-    // Also create /run/economy for the default control socket.
-    tokio::fs::create_dir_all("config").await.map_err(|err| {
-        format!("Failed to create config directory (./config): {}", err)
-    })?;
-    tokio::fs::create_dir_all("data").await.map_err(|err| {
-        format!("Failed to create data directory (./data): {}", err)
-    })?;
-    tokio::fs::create_dir_all("/run/economy").await.map_err(|err| {
-        format!("Failed to create /run/economy directory: {}", err)
-    })?;
-
-    let cfg = config::load_or_init(&config_path)?;
-    info!(config = %config_path.display(), "configuration loaded");
+    tokio::fs::create_dir_all("config").await.ok();
+    tokio::fs::create_dir_all("data").await.ok();
+    if let Some(parent) = resolved.config_path.parent() {
+        tokio::fs::create_dir_all(parent).await.ok();
+    }
+    // 默认控制 socket 目录
+    tokio::fs::create_dir_all("/run/qxeco").await.ok();
 
     let listener_specs = server::parse_listener_specs(&cfg.effective_listeners())?;
-
     let storage_path = cfg.storage.effective_path();
     info!(storage = %cfg.storage.kind, path = %storage_path, "creating storage backend");
     let storage = storage::create_storage(&cfg.storage.kind, storage_path).await?;
@@ -65,29 +273,18 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let auth = Arc::new(AuthManager::new(cfg.auth.token.clone()));
-    let bind = Arc::new(BindBus::new(&cfg.bind).map_err(|msg| {
-        format!("invalid bind configuration: {msg}")
-    })?);
-
+    let bind = Arc::new(BindBus::new(&cfg.bind).map_err(|msg| format!("invalid bind configuration: {msg}"))?);
     let bound = server::bind_listeners(listener_specs).await?;
-    info!(
-        storage = %cfg.storage.kind,
-        path = %cfg.storage.effective_path(),
-        listeners = cfg.effective_listeners().len(),
-        "economy server starting"
-    );
+    info!(listeners = cfg.effective_listeners().len(), "qxeco server starting");
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-
-    // Periodic Bind Bus cleanup. Codes are only in memory and expire on their own;
-    // this task also keeps by_uid in sync with expired entries.
     let cleanup_period = Duration::from_secs((cfg.bind.code_ttl / 2).clamp(1, 30));
     let cleanup_bind = bind.clone();
     let mut cleanup_shutdown = shutdown_rx.clone();
     let cleanup_task = tokio::spawn(async move {
         let mut ticker = tokio::time::interval(cleanup_period);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        ticker.tick().await; // consume the immediate first tick
+        ticker.tick().await;
         loop {
             tokio::select! {
                 _ = ticker.tick() => cleanup_bind.cleanup(),
@@ -97,57 +294,212 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let state = AppState::new(storage, bind, auth);
-
     let signal_shutdown = shutdown_tx.clone();
     let signal_task = tokio::spawn(async move {
         server::shutdown_signal().await;
         let _ = signal_shutdown.send(true);
     });
 
-    // Blocks until the signal task flips the shutdown flag, then closes
-    // connections and removes Unix socket files.
     server::serve_bound(bound, state, shutdown_rx).await;
-
     let _ = signal_task.await;
     let _ = cleanup_task.await;
     drop(shutdown_tx);
-    warn!("economy server exited");
+    warn!("qxeco server exited");
     Ok(())
 }
 
-fn resolve_config_path() -> Result<Option<PathBuf>, String> {
-    let mut explicit: Option<PathBuf> = None;
-    let mut args = std::env::args().skip(1);
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--help" | "-h" => {
-                println!("Usage: economy-server [--config <path>]");
-                println!("  --config <path>   Path to config.json (default: ./config/config.json)");
-                println!("Environment: ECONOMY_CONFIG, RUST_LOG");
-                return Ok(None);
-            }
-            "--config" => {
-                let value = args
-                    .next()
-                    .ok_or_else(|| "--config requires a path argument".to_string())?;
-                explicit = Some(PathBuf::from(value));
-            }
-            other if other.starts_with("--config=") => {
-                explicit = Some(PathBuf::from(&other["--config=".len()..]));
-            }
-            other => return Err(format!("unknown argument: {other}")),
-        }
+/// 以孤儿进程方式在后台重新启动自身: 重新 spawn 一个 `qxeco --server ...` 子进程,
+/// 标准IO 全部重定向到空设备(Unix 为 /dev/null, Windows 为 NUL), 随后本进程直接退出。
+/// 父进程退出后子进程被 init(PID 1) 收养成为孤儿进程。
+///
+/// 注意: 这里 spawn 出来的子进程跑的是 `--server`, 而 `--server`(run_server) 本身
+/// 永远是纯前台逻辑, 不做任何 fork/setsid。脱离终端的动作只发生在本函数(spawn 时),
+/// 因此 `--server` 前台启动的行为完全不受影响。
+///
+/// "彻底脱离控制终端"按平台用各自的原生机制(cfg 隔离):
+///   - Unix:    pre_exec 里调 rustix::process::setsid()(Linux 走 linux_raw 直发 syscall,
+///              纯 Rust 不链 libc) 成为新会话首进程, 彻底不继承控制终端;
+///              再配合 process_group(0) 双保险。
+///   - Windows: DETACHED_PROCESS 让子进程不继承父控制台(等价 setsid 的精神),
+///              CREATE_NEW_PROCESS_GROUP 隔离 Ctrl+C 广播, CREATE_NO_WINDOW 不弹窗。
+fn daemon_spawn(opts: &ServerOpts) -> Result<u32, Box<dyn std::error::Error>> {
+    use std::process::{Command, Stdio};
+
+    let exe = std::env::current_exe()?;
+
+    let mut cmd = Command::new(&exe);
+    cmd.arg("--server");
+    // 透传本次启动的服务端参数, 保证后台进程与前台行为一致
+    if let Some(ref p) = opts.config_path {
+        cmd.arg(format!("--config={}", p.display()));
+    }
+    for (k, v) in &opts.overrides {
+        cmd.arg(format!("--config-{}={}", k, v));
+    }
+    // 标准IO 全部丢弃: Stdio::null() 在 Unix 走 /dev/null, Windows 走 NUL
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    if let Ok(cwd) = std::env::current_dir() {
+        cmd.current_dir(cwd);
     }
 
-    if let Some(path) = explicit {
-        return Ok(Some(path));
-    }
-    if let Ok(path) = std::env::var("ECONOMY_CONFIG") {
-        if !path.trim().is_empty() {
-            return Ok(Some(PathBuf::from(path)));
+    // 平台级彻底脱离控制终端
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // 新进程组: 终端关闭时的 SIGHUP 只发给前台进程组, 不会波及后台服务
+        cmd.process_group(0);
+        // setsid(): fork 后、exec 前在子进程内执行, 成为新会话首进程, 彻底脱离控制终端。
+        // 这是 unsafe 的 pre_exec, 只在子进程里跑, 不影响父进程; 且此处仅调用 async-signal-safe
+        // 的 setsid(2), 符合 pre_exec 的约束。
+        //
+        // 用 rustix 封装 (Linux 上走 linux_raw 后端直发 syscall, 纯 Rust 不链 libc),
+        // 免去手写 asm。
+        unsafe {
+            cmd.pre_exec(|| {
+                rustix::process::setsid()
+                    .map_err(|e| std::io::Error::from_raw_os_error(e.raw_os_error()))?;
+                Ok(())
+            });
         }
     }
-    let cwd = std::env::current_dir()
-        .map_err(|err| format!("cannot determine current directory: {err}"))?;
-    Ok(Some(cwd.join("config").join("config.json")))
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        // DETACHED_PROCESS: 子进程不继承父控制台(等价 Unix setsid 脱离 tty 的精神)
+        cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    }
+
+    let child = cmd.spawn()?;
+    Ok(child.id())
+}
+
+// ---------------- 控制客户端 ----------------
+
+async fn run_ctl(address: Option<String>, rest: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
+    if rest.is_empty() {
+        eprintln!("qxeco ctl: 缺少子命令, 运行 `qxeco --help` 查看用法");
+        std::process::exit(2);
+    }
+    let addr = address.unwrap_or_else(|| DEFAULT_CTL_SOCK.to_string());
+    let (method, params) = build_request(&rest)?;
+    let token = read_token_from_default_config();
+    let resp = ctl_call(&addr, token.as_deref(), &method, params).await?;
+    println!("{}", serde_json::to_string_pretty(&resp)?);
+    Ok(())
+}
+
+/// 把 ctl 子命令映射为 (action, data)
+fn build_request(args: &[String]) -> Result<(String, serde_json::Value), String> {
+    use serde_json::json;
+    let (cmd, rest) = args.split_first().ok_or("缺少子命令")?;
+    let s = |v: &serde_json::Value| v.as_str().map(|x| x.to_string());
+    match cmd.as_str() {
+        "raw" => {
+            let raw = rest.first().ok_or("raw 需要一个 JSON 参数")?;
+            let v: serde_json::Value = serde_json::from_str(raw).map_err(|e| format!("raw JSON 解析失败: {e}"))?;
+            let method = v.get("action").or_else(|| v.get("method")).and_then(s).ok_or("raw 缺少 action")?;
+            let data = v.get("data").or_else(|| v.get("params")).cloned().unwrap_or(json!({}));
+            Ok((method, data))
+        }
+        "currency" => {
+            let (sub, r) = rest.split_first().ok_or("currency 需要子命令")?;
+            match sub.as_str() {
+                "list" => Ok(("currency.list".into(), json!({}))),
+                "get" => Ok(("currency.get".into(), json!({"id": need(r, 0, "id")?}))),
+                "create" => {
+                    let id = need(r, 0, "id")?;
+                    let symbol = opt(r, 1);
+                    let decimals = opt(r, 2).and_then(|x| x.parse::<u8>().ok());
+                    Ok(("currency.create".into(), json!({"id": id, "symbol": symbol.unwrap_or_default(), "decimals": decimals.unwrap_or(0)})))
+                }
+                "set-main" => Ok(("currency.set_main".into(), json!({"id": need(r, 0, "id")?}))),
+                "update" => {
+                    let id = need(r, 0, "id")?;
+                    let mut m = serde_json::Map::new();
+                    m.insert("id".into(), json!(id));
+                    let mut i = 1;
+                    while i < r.len() {
+                        match r[i].as_str() {
+                            "--symbol" => { i += 1; m.insert("symbol".into(), json!(opt(r, i).ok_or("--symbol 需要值")?)); }
+                            "--decimals" => { i += 1; m.insert("decimals".into(), json!(opt(r, i).ok_or("--decimals 需要值")?.parse::<u8>().map_err(|_| "decimals 必须是 0-18")?)); }
+                            other => return Err(format!("未知 update 选项 {other}")),
+                        }
+                        i += 1;
+                    }
+                    Ok(("currency.update".into(), serde_json::Value::Object(m)))
+                }
+                "delete" => Ok(("currency.delete".into(), json!({"id": need(r, 0, "id")?}))),
+                other => Err(format!("未知 currency 子命令 {other}")),
+            }
+        }
+        "balance" => Ok(("account.balance".into(), json!({"uid": need(rest, 0, "uid")?, "currency": opt(rest, 1)}))),
+        "mint" => Ok(("mint".into(), json!({"to": need(rest, 0, "to")?, "amount": parse_amount(need(rest, 1, "amount")?)?, "currency": opt(rest, 2)}))),
+        "burn" => Ok(("burn".into(), json!({"from": need(rest, 0, "from")?, "amount": parse_amount(need(rest, 1, "amount")?)?, "currency": opt(rest, 2)}))),
+        "transfer" => Ok(("transfer".into(), json!({"from": need(rest, 0, "from")?, "to": need(rest, 1, "to")?, "amount": parse_amount(need(rest, 2, "amount")?)?, "currency": opt(rest, 3)}))),
+        "tx" => Ok(("transaction.list".into(), json!({"uid": need(rest, 0, "uid")?, "currency": opt(rest, 1), "limit": opt(rest, 2).and_then(|x| x.parse::<i64>().ok())}))),
+        "subscribe" => Ok(("subscribe".into(), json!({"uid": need(rest, 0, "uid")?}))),
+        "unsubscribe" => Ok(("unsubscribe".into(), json!({"uid": need(rest, 0, "uid")?}))),
+        "bind" => {
+            let (sub, r) = rest.split_first().ok_or("bind 需要子命令")?;
+            match sub.as_str() {
+                "initiate" => Ok(("bind.initiate".into(), json!({"uid": need(r, 0, "uid")?}))),
+                "bind" | "confirm" => Ok(("bind.confirm".into(), json!({"code": need(r, 0, "code")?}))),
+                other => Err(format!("未知 bind 子命令 {other}")),
+            }
+        }
+        other => Err(format!("未知子命令 {other}")),
+    }
+}
+
+fn need(v: &[String], i: usize, name: &str) -> Result<String, String> {
+    v.get(i).cloned().ok_or_else(|| format!("缺少参数 {name}"))
+}
+fn opt(v: &[String], i: usize) -> Option<String> {
+    v.get(i).filter(|s| !s.is_empty()).cloned()
+}
+fn parse_amount(s: String) -> Result<i64, String> {
+    s.parse::<i64>().map_err(|_| format!("amount 必须是整数: {s}"))
+}
+
+/// 尝试从默认/环境变量配置里读 token, 便于 ctl 免手动传 token
+fn read_token_from_default_config() -> Option<String> {
+    let path = std::env::var("ECONOMY_CONFIG")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().ok()?.join("config").join("config.json"));
+    let text = std::fs::read_to_string(path).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    v.get("auth").and_then(|a| a.get("token")).and_then(|t| t.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string())
+}
+
+/// 解析 --address: `unix:/path` / `unix:///path` -> UDS; `host:port` -> TCP
+fn resolve_target(addr: &str) -> server::ClientTarget {
+    if let Some(rest) = addr.strip_prefix("unix:") {
+        let path = rest.trim_start_matches('/');
+        server::ClientTarget::Unix(PathBuf::from(format!("/{path}")))
+    } else {
+        server::ClientTarget::Tcp(addr.to_string())
+    }
+}
+
+async fn ctl_call(
+    address: &str,
+    token: Option<&str>,
+    action: &str,
+    data: serde_json::Value,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let target = resolve_target(address);
+    let id = uuid::Uuid::new_v4().to_string();
+    let req = serde_json::json!({
+        "api_version": "2.0",
+        "action": action,
+        "data": data,
+        "id": id,
+    });
+    let resp = server::client_request(target, token, &req.to_string()).await?;
+    Ok(resp)
 }

@@ -1,7 +1,15 @@
 [package]
-name = "economy-server"
+name = "qxeco"
 version = "1.0.0"
 edition = "2021"
+
+[[bin]]
+name = "qxeco"
+path = "src/main.rs"
+
+[lib]
+name = "economy_server"
+path = "src/lib.rs"
 
 [[example]]
 name = "client"
@@ -23,3 +31,10 @@ rand = "0.8"
 chrono = "0.4"
 sqlx = { version = "0.8", default-features = false, features = ["sqlite", "runtime-tokio"] }
 http = "1"
+
+# --start-server 脱离控制终端 (cfg 隔离, 均不链接 libc):
+#   - Unix:   rustix 的 linux_raw 后端直发 setsid syscall (纯 Rust, 不链 libc;
+#             非 Linux 的 Unix 自动回退 rustix 的 libc 后端)
+#   - Windows: DETACHED_PROCESS 创建标志 (见 src/main.rs)
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "0.38", features = ["process"] }

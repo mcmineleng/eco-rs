@@ -8,7 +8,7 @@ use crate::models::{now, Currency, CurrencyUpdate, Event};
 use crate::server::{AppState, Broadcast};
 use crate::storage::StorageError;
 
-// JSON-RPC 2.0 + application error codes.
+// Protocol version + application error codes.
 pub const PARSE_ERROR: i32 = -32700;
 pub const INVALID_REQUEST: i32 = -32600;
 pub const METHOD_NOT_FOUND: i32 = -32601;
@@ -26,7 +26,14 @@ const KNOWN_EVENTS: [&str; 2] = [EVENT_BALANCE_CHANGED, EVENT_BIND_CONFIRMED];
 
 const DEFAULT_TX_LIMIT: i64 = 20;
 const MAX_TX_LIMIT: i64 = 200;
-const MAX_CURRENCY_ID_LEN: usize = 128;
+const MAX_CURRENCY_ID_LEN: usize = 200;
+const MAX_SYMBOL_LEN: usize = 200;
+const MAX_DISPLAY_NAME_LEN: usize = 200;
+const MAX_DISPLAY_NAME_KEY_LEN: usize = 64;
+/// Max characters per locale entry in `description` (generous: descriptions
+/// can hold paragraphs, unlike the short `display_names`).
+const MAX_DESCRIPTION_LEN: usize = 2000;
+const MAX_DESCRIPTION_KEY_LEN: usize = 64;
 
 #[derive(Debug)]
 pub struct RpcError {
@@ -101,7 +108,7 @@ impl From<StorageError> for RpcError {
 
 #[derive(Debug)]
 pub struct RpcOutcome {
-    /// `None` for JSON-RPC notifications (requests without an `id`).
+    /// `None` for notifications (requests without an `id`).
     pub response: Option<Value>,
     pub broadcasts: Vec<Broadcast>,
 }
@@ -122,7 +129,7 @@ impl RpcOutcome {
     }
 }
 
-/// Error response for a frame that is not valid JSON-RPC text (used by the
+/// Error response for a frame that is not valid request text (used by the
 /// server for malformed binary frames and similar transport-level errors).
 pub fn invalid_request_outcome(message: impl Into<String>) -> RpcOutcome {
     RpcOutcome::response(error_response(
@@ -131,7 +138,7 @@ pub fn invalid_request_outcome(message: impl Into<String>) -> RpcOutcome {
     ))
 }
 
-/// Handle one JSON-RPC text frame.
+/// Handle one incoming text frame (api_version/action/data envelope).
 pub async fn handle_text(state: &AppState, client_id: u64, text: &str) -> RpcOutcome {
     let value: Value = match serde_json::from_str(text) {
         Ok(value) => value,
@@ -149,7 +156,7 @@ pub async fn handle_text(state: &AppState, client_id: u64, text: &str) -> RpcOut
             Value::Null,
             RpcError::new(
                 INVALID_REQUEST,
-                "Invalid Request: expected a single JSON-RPC request object",
+                "Invalid Request: expected a single request object",
             ),
         ));
     };
@@ -169,25 +176,25 @@ pub async fn handle_text(state: &AppState, client_id: u64, text: &str) -> RpcOut
     let response_id = raw_id.clone().unwrap_or(Value::Null);
     let is_notification = !id_present;
 
-    let jsonrpc_ok = object.get("jsonrpc").and_then(Value::as_str) == Some("2.0");
-    if !jsonrpc_ok {
+    let api_version_ok = object.get("api_version").and_then(Value::as_str) == Some("2.0");
+    if !api_version_ok {
         return RpcOutcome::response(error_response(
             response_id,
-            RpcError::new(INVALID_REQUEST, "Invalid Request: jsonrpc must be \"2.0\""),
+            RpcError::new(INVALID_REQUEST, "Invalid Request: api_version must be \"2.0\""),
         ));
     }
 
-    let method = match object.get("method").and_then(Value::as_str) {
-        Some(method) if !method.is_empty() => method.to_string(),
+    let action = match object.get("action").and_then(Value::as_str) {
+        Some(action) if !action.is_empty() => action.to_string(),
         _ => {
             return RpcOutcome::response(error_response(
                 response_id,
-                RpcError::new(INVALID_REQUEST, "Invalid Request: method must be a non-empty string"),
+                RpcError::new(INVALID_REQUEST, "Invalid Request: action must be a non-empty string"),
             ))
         }
     };
 
-    let params = match object.get("params") {
+    let data = match object.get("data") {
         None | Some(Value::Null) => Map::new(),
         Some(Value::Object(map)) => map.clone(),
         Some(_) => {
@@ -196,12 +203,12 @@ pub async fn handle_text(state: &AppState, client_id: u64, text: &str) -> RpcOut
             }
             return RpcOutcome::response(error_response(
                 response_id,
-                RpcError::new(INVALID_PARAMS, "Invalid params: params must be an object"),
+                RpcError::new(INVALID_PARAMS, "Invalid data: data must be an object"),
             ));
         }
     };
 
-    match dispatch(state, client_id, &method, params).await {
+    match dispatch(state, client_id, &action, data).await {
         Ok((result, broadcasts)) => {
             if is_notification {
                 RpcOutcome::notification(broadcasts)
@@ -224,7 +231,7 @@ pub async fn handle_text(state: &AppState, client_id: u64, text: &str) -> RpcOut
 
 fn success_response(id: Value, result: Value) -> Value {
     json!({
-        "jsonrpc": "2.0",
+        "api_version": "2.0",
         "result": result,
         "id": id,
     })
@@ -238,7 +245,7 @@ fn error_response(id: Value, err: RpcError) -> Value {
         error.insert("data".to_string(), data);
     }
     json!({
-        "jsonrpc": "2.0",
+        "api_version": "2.0",
         "error": Value::Object(error),
         "id": id,
     })
@@ -292,6 +299,94 @@ fn validate_decimals(decimals: u8) -> Result<(), RpcError> {
     }
 }
 
+fn validate_symbol(value: &str) -> Result<(), RpcError> {
+    if value.chars().count() > MAX_SYMBOL_LEN {
+        return Err(invalid_params(format!(
+            "symbol must be at most {MAX_SYMBOL_LEN} characters"
+        )));
+    }
+    if value.chars().any(|ch| ch.is_control()) {
+        return Err(invalid_params("symbol must not contain control characters"));
+    }
+    Ok(())
+}
+
+fn validate_display_names(map: &HashMap<String, String>) -> Result<(), RpcError> {
+    for (key, value) in map {
+        if key.trim().is_empty() {
+            return Err(invalid_params(
+                "display_names keys must not be empty (use a locale tag like \"zh\")",
+            ));
+        }
+        if key.chars().count() > MAX_DISPLAY_NAME_KEY_LEN {
+            return Err(invalid_params(format!(
+                "display_names key {key:?} must be at most {MAX_DISPLAY_NAME_KEY_LEN} characters"
+            )));
+        }
+        if key.chars().any(|ch| ch.is_control()) {
+            return Err(invalid_params(format!(
+                "display_names key {key:?} must not contain control characters"
+            )));
+        }
+        if value.chars().count() > MAX_DISPLAY_NAME_LEN {
+            return Err(invalid_params(format!(
+                "display_names value for {key:?} must be at most {MAX_DISPLAY_NAME_LEN} characters"
+            )));
+        }
+        if value.chars().any(|ch| ch.is_control()) {
+            return Err(invalid_params(format!(
+                "display_names value for {key:?} must not contain control characters"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// A control char is allowed in `description` only if it is "printable
+/// whitespace": newline (`\n`), carriage return (`\r`) or tab (`\t`).
+/// Everything else in the C0/C1 range (TTY control chars like bell, ESC,
+/// backspace, cursor movement, DEL, …) is rejected, because it has no
+/// meaningful representation in Minecraft / chat boxes.
+fn is_allowed_description_char(ch: char) -> bool {
+    if ch.is_control() {
+        matches!(ch, '\n' | '\r' | '\t')
+    } else {
+        true
+    }
+}
+
+fn validate_description(map: &HashMap<String, String>) -> Result<(), RpcError> {
+    for (key, value) in map {
+        if key.trim().is_empty() {
+            return Err(invalid_params(
+                "description keys must not be empty (use a locale tag like \"zh\")",
+            ));
+        }
+        if key.chars().count() > MAX_DESCRIPTION_KEY_LEN {
+            return Err(invalid_params(format!(
+                "description key {key:?} must be at most {MAX_DESCRIPTION_KEY_LEN} characters"
+            )));
+        }
+        if key.chars().any(|ch| ch.is_control()) {
+            return Err(invalid_params(format!(
+                "description key {key:?} must not contain control characters"
+            )));
+        }
+        if value.chars().count() > MAX_DESCRIPTION_LEN {
+            return Err(invalid_params(format!(
+                "description value for {key:?} must be at most {MAX_DESCRIPTION_LEN} characters"
+            )));
+        }
+        if let Some(bad) = value.chars().find(|ch| !is_allowed_description_char(*ch)) {
+            return Err(invalid_params(format!(
+                "description value for {key:?} must not contain TTY control characters (only \\n, \\r and \\t are allowed as escapes); found U+{:04X}",
+                bad as u32
+            )));
+        }
+    }
+    Ok(())
+}
+
 async fn resolve_currency(
     state: &AppState,
     requested: Option<String>,
@@ -338,6 +433,8 @@ struct CurrencyCreateParams {
     #[serde(default)]
     display_names: HashMap<String, String>,
     #[serde(default)]
+    description: HashMap<String, String>,
+    #[serde(default)]
     symbol: String,
     #[serde(default)]
     decimals: u8,
@@ -350,6 +447,8 @@ struct CurrencyUpdateParams {
     new_id: Option<String>,
     #[serde(default)]
     display_names: Option<HashMap<String, String>>,
+    #[serde(default)]
+    description: Option<HashMap<String, String>>,
     #[serde(default)]
     symbol: Option<String>,
     #[serde(default)]
@@ -446,9 +545,13 @@ async fn dispatch(
             let p: CurrencyCreateParams = parse_params(params)?;
             validate_currency_id("id", &p.id)?;
             validate_decimals(p.decimals)?;
+            validate_symbol(&p.symbol)?;
+            validate_display_names(&p.display_names)?;
+            validate_description(&p.description)?;
             let currency = Currency {
                 id: p.id,
                 display_names: p.display_names,
+                description: p.description,
                 symbol: p.symbol,
                 decimals: p.decimals,
                 created_at: now(),
@@ -466,9 +569,19 @@ async fn dispatch(
             if let Some(decimals) = p.decimals {
                 validate_decimals(decimals)?;
             }
+            if let Some(symbol) = p.symbol.as_deref() {
+                validate_symbol(symbol)?;
+            }
+            if let Some(display_names) = p.display_names.as_ref() {
+                validate_display_names(display_names)?;
+            }
+            if let Some(description) = p.description.as_ref() {
+                validate_description(description)?;
+            }
             let update = CurrencyUpdate {
                 new_id: p.new_id,
                 display_names: p.display_names,
+                description: p.description,
                 symbol: p.symbol,
                 decimals: p.decimals,
             };
