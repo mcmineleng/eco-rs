@@ -228,8 +228,12 @@ fn collect_toml_sources(inputs_dir: &Path) -> Vec<(String, PathBuf)> {
 
 // ---------------------------------------------------------------- encoding
 
-/// 把**所有** toml 路径一次性交给 qx_locale::encode_locale_file 编码,
-/// 然后只保留 wanted 里的 locale 目录, 其余删掉。
+/// 把**所有** toml 路径一次性交给 qx_locale::encode_locale_file 编码。
+/// 真实签名: encode_locale_file(&[&str], out: &str, domain: &str) -> EncodeResult
+///   - 入参是 &[&str] (不是 &[String])
+///   - 返回 EncodeResult (不是 Vec<String>, 不可迭代)
+/// 落盘结构由库保证为 <out>/<小写locale>/<domain>.locale (normalize_strict 目录转小写),
+/// 所以产物路径我们按 wanted 自己拼即可, 无需从返回值里捞清单。
 fn encode_selected(all_paths: &[String], out_dir: &Path, wanted: &[String]) -> Vec<String> {
     if wanted.is_empty() {
         return Vec::new();
@@ -238,27 +242,27 @@ fn encode_selected(all_paths: &[String], out_dir: &Path, wanted: &[String]) -> V
         .to_str()
         .unwrap_or_else(|| panic!("非 UTF-8 输出目录: {}", out_dir.display()));
 
-    let files = qx_locale::encode_locale_file(all_paths, out_str, DOMAIN)
-        .unwrap_or_else(|e| panic!("编码 locale 失败: {e}"));
+    // &[String] -> &[&str] 以匹配签名
+    let path_refs: Vec<&str> = all_paths.iter().map(|s| s.as_str()).collect();
 
-    let wanted_lower: Vec<String> = wanted.iter().map(|s| s.to_ascii_lowercase()).collect();
+    // 返回值是 EncodeResult (非迭代器, 也未假设其实现 Debug), 只判断成功/失败, 不遍历不打印
+    let _ = qx_locale::encode_locale_file(&path_refs, out_str, DOMAIN)
+        .unwrap_or_else(|e| panic!("编码 locale 失败: {e}"));
+    eprintln!("[build.rs] encode ok: {} locale(s) -> {}", wanted.len(), out_str);
+
+    // 按 wanted 自己拼产物路径: <out>/<小写locale>/<domain>.locale
     let mut kept = Vec::new();
-    for f in files {
-        let p = Path::new(&f);
-        let locale_dir = p
-            .parent()
-            .and_then(|p| p.file_name())
-            .and_then(|s| s.to_str())
-            .map(|s| s.to_ascii_lowercase());
-        match locale_dir {
-            Some(ld) if wanted_lower.contains(&ld) => kept.push(f.clone()),
-            _ => {
-                eprintln!("[build.rs] drop (not wanted): {f}");
-                let _ = std::fs::remove_file(&f);
-                if let Some(parent) = p.parent() {
-                    let _ = std::fs::remove_dir(parent);
-                }
-            }
+    for loc in wanted {
+        let lc = loc.to_ascii_lowercase();
+        let p = out_dir.join(&lc).join(format!("{DOMAIN}.locale"));
+        if p.exists() {
+            kept.push(p.to_string_lossy().into_owned());
+        } else {
+            eprintln!(
+                "[build.rs] warn: 期望产物不存在 {} (locale={})",
+                p.display(),
+                loc
+            );
         }
     }
     kept
