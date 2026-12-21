@@ -38,12 +38,12 @@ fn locale_dir() -> PathBuf {
 ///   否则交给 `get_text`(未设 locale 时经 fallback 自动采用系统语言, 命中 `<cwd>/locale/*.locale`)。
 pub fn init_i18n() {
     let dir = locale_dir();
-    let _ = set_locale_dir(&[dir]);
+    let _ = set_locale_dir(&[dir.to_string_lossy().into_owned()]);
     let _ = set_domain(DOMAIN);
 
-    let sys = get_system_locale().unwrap_or_else(|_| "C".to_string());
-    let normalized = sys.trim();
-    let is_c = normalized.is_empty() || normalized == "C" || normalized == "POSIX";
+    let sys = get_system_locale();
+    let sys = sys.trim();
+    let is_c = sys.is_empty() || sys == "C" || sys == "POSIX";
     USE_BUILTIN.store(is_c, Ordering::Relaxed);
 }
 
