@@ -6,8 +6,8 @@
 //!   不会因为缺 `.locale` 而报错)。这也是 qx-locale 的语义——C/POSIX 不产文件、只内置。
 //! - **其余语言全部走动态读取**: 运行期 `set_locale_dir("<cwd>/locale")`, 用户在安装时把
 //!   编译好的 `<lang>.locale` 放进 `<cwd>/locale`。程序不手动 load, 由 qx-locale 按路径读。
-//! - 源 TOML 一语言一份 `xx_XX.toml`, 放在仓库 `locale-src/`(见该目录 README), 仅供翻译与
-//!   编译 `.locale`; 运行期不读 `locale-src/`。
+//! - 源 TOML 一语言一份 `xx_XX.toml`, 放在仓库 `i18n/`(见该目录 README), 仅供翻译与
+//!   编译 `.locale`; 运行期不读 `i18n/`。`.locale` 由 `build.rs` 从 `i18n/` 编译产出。
 //!
 //! 注意: 货币名称/描述的 i18n 不走这里, 仍沿用 DB 里的 display_names/description 存储体系。
 
@@ -102,7 +102,7 @@ fn substitute(tpl: &str, vars: &HashMap<String, String>) -> String {
 }
 
 /// 内置 C 文案表(英文)。这是程序内部唯一内置的一份; 其他语言走 <cwd>/locale 动态读取。
-/// key 与 locale-src/*.toml 保持一致。
+/// key 与 i18n/*.toml 保持一致。
 const C_BUILTIN: &[(&str, &str)] = &[
     // ---- CLI 通用 ----
     ("cli.fatal", "fatal: ${var:msg}"),

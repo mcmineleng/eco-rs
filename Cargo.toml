@@ -42,3 +42,23 @@ qx-locale = "=0.2.0-beta.1"
 #   - Windows: DETACHED_PROCESS 创建标志 (见 src/main.rs)
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "0.38", features = ["process"] }
+
+# build.rs 依赖: 编码 locale + 读 [package.metadata.qxeco.i18n]
+[build-dependencies]
+qx-locale = "=0.2.0-beta.1"
+cargo_metadata = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# i18n 构建配置 (build.rs 读取; key = qxeco.i18n)
+[package.metadata.qxeco.i18n]
+inputs = "i18n"          # 源目录: 一语言一份 <locale>.toml
+outputs = "i18n_outputs" # 产物目录 (静态 + dynamic/ + generated_locales.rs)
+# 动态文件读取为主: 只有 en / zh_CN 静态打进二进制, 其余语言全部走 <cwd>/locale 动态读取。
+# 内置兜底链: C(代码内置 C_BUILTIN) -> en -> zh_CN(静态), 都取不到再查动态 .locale / 返回 key。
+static.all = false       # false=不全部静态; 只把下面显式标 true 的语言打进二进制
+static.fallback = true   # 把 fallback_list 里的语言也静态打入 (与 static.locale 取并集)
+fallback_list = ["en", "zh_CN"]
+static.locale.en = true      # en 静态进二进制
+static.locale.zh_CN = true   # zh_CN 静态进二进制
+# 其余 (ja_JP/fr_FR/es_ES/ar_SA/pt_MO/zh_TW/zh_HK/zh_MO/ru/de/lzh) 不在此列 -> 动态 .locale
