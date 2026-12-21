@@ -53,22 +53,24 @@ pub fn init_i18n() {
 
 /// 取一条文案(无变量)。
 pub fn t(key: &str) -> String {
-    t_vars(key, &HashMap::new())
+    t_vars(key, HashMap::new())
 }
 
 /// 取一条文案, 支持 `${var:name}` 变量插值。
 ///
+/// `vars` 收 owned `HashMap`(调用方一般用 `kv!`/`kv()` 直接构造, 免去满屏 `&`)。
+///
 /// - 系统语言为 C/POSIX(`USE_BUILTIN`): 直接用代码内置 `C_BUILTIN`。
 /// - 否则: 走 qx-locale `get_text`(未设 locale, 经 fallback 自动采用系统语言, 命中动态
 ///   `.locale`); 取不到再回退 `C_BUILTIN`, 再不行返回 key 本身。永不 panic、永不空。
-pub fn t_vars(key: &str, vars: &HashMap<String, String>) -> String {
+pub fn t_vars(key: &str, vars: HashMap<String, String>) -> String {
     if !USE_BUILTIN.load(Ordering::Relaxed) {
-        if let Ok(s) = get_text(key, Some(DOMAIN), None, vars) {
+        if let Ok(s) = get_text(key, Some(DOMAIN), None, &vars) {
             return s;
         }
     }
     if let Some((_, v)) = C_BUILTIN.iter().find(|(k, _)| *k == key) {
-        return substitute(v, vars);
+        return substitute(v, &vars);
     }
     key.to_string()
 }
