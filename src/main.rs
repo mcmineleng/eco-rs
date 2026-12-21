@@ -457,7 +457,7 @@ fn build_request(args: &[String]) -> Result<(String, serde_json::Value), String>
                     while i < r.len() {
                         match r[i].as_str() {
                             "--symbol" => { i += 1; m.insert("symbol".into(), json!(opt(r, i).ok_or_else(|| t_vars("err.missing_arg", kv("name", "--symbol".to_string())))?)); }
-                            "--decimals" => { i += 1; m.insert("decimals".into(), json!(opt(r, i).ok_or_else(|| t_vars("err.missing_arg", kv("name", "--decimals".to_string())))?).parse::<u8>().map_err(|_| t("ctl.decimals_range"))?)); }
+                            "--decimals" => { i += 1; m.insert("decimals".into(), json!(opt(r, i).ok_or_else(|| t_vars("err.missing_arg", kv("name", "--decimals".to_string())))?.parse::<u8>().map_err(|_| t("ctl.decimals_range"))?)); }
                             other => return Err(t_vars("ctl.unknown_update_opt", kv("opt", other.to_string()))),
                         }
                         i += 1;
