@@ -154,11 +154,13 @@ fn print_help() {
          \  --config <path>            指定 config.json 路径\n\
          \  --config-<key>=<值>       本次启动覆盖配置项, 可多次\n\
          \     例: --config-server.listeners=[\"127.0.0.1:12345\"]\n\
+         \         --config-server.listeners=[\"fd:3\"]   (继承已监听 fd, systemd socket 激活)\n\
          \         --config-auth.token=abc\n\
          \n客户端:\n\
          \  --address <addr>          连接地址, 默认 unix:{DEFAULT_CTL_SOCK}\n\
          \     TCP:  127.0.0.1:12345\n\
          \     Unix: unix:/tmp/123456.sock  或  unix:///tmp/123456.sock\n\
+         \     Fd:   fd:3              复用已连接的 fd(在其上直接跑 WS)\n\
          \n子命令一览:\n\
          \  currency list\n\
          \  currency get <id>\n\
@@ -476,13 +478,27 @@ fn read_token_from_default_config() -> Option<String> {
     v.get("auth").and_then(|a| a.get("token")).and_then(|t| t.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string())
 }
 
-/// 解析 --address: `unix:/path` / `unix:///path` -> UDS; `host:port` -> TCP
-fn resolve_target(addr: &str) -> server::ClientTarget {
+/// 解析 --address:
+/// - `fd:N`        -> 复用已连接的 fd N(在其上直接跑 WS)
+/// - `unix:/path` / `unix:///path` -> UDS
+/// - `host:port`   -> TCP
+fn resolve_target(addr: &str) -> Result<server::ClientTarget, String> {
+    if let Some(rest) = addr.strip_prefix("fd:") {
+        let fd = rest
+            .parse::<i32>()
+            .map_err(|_| format!("--address fd: 后必须跟非负整数文件描述符, 如 fd:3,  got {addr:?}"))?;
+        if fd < 0 {
+            return Err(format!("--address fd 不能为负数: {addr}"));
+        }
+        return Ok(server::ClientTarget::Fd(fd));
+    }
     if let Some(rest) = addr.strip_prefix("unix:") {
         let path = rest.trim_start_matches('/');
-        server::ClientTarget::Unix(PathBuf::from(format!("/{path}")))
+        Ok(server::ClientTarget::Unix(PathBuf::from(format!(
+            "/{path}"
+        ))))
     } else {
-        server::ClientTarget::Tcp(addr.to_string())
+        Ok(server::ClientTarget::Tcp(addr.to_string()))
     }
 }
 
@@ -492,7 +508,7 @@ async fn ctl_call(
     action: &str,
     data: serde_json::Value,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    let target = resolve_target(address);
+    let target = resolve_target(address)?;
     let id = uuid::Uuid::new_v4().to_string();
     let req = serde_json::json!({
         "api_version": "2.0",

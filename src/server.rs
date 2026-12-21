@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, UnixListener, UnixStream};
-use tokio_tungstenite::connect_async;
+use tokio_tungstenite::{client_async, connect_async};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
@@ -50,6 +50,9 @@ pub enum ServerError {
 pub enum ListenerKind {
     Tcp(SocketAddr),
     Unix { path: PathBuf, mode: u32 },
+    /// 继承一个已 bind/listen 的文件描述符(如 systemd socket 激活), 格式为 `fd:N`。
+    /// 服务端不会自己 bind, 而是直接在其上 accept。仅在 Unix 上受支持。
+    Fd(i32),
 }
 
 #[derive(Debug, Clone)]
@@ -99,6 +102,9 @@ pub fn parse_listener_specs(specs: &[String]) -> Result<Vec<ListenerSpec>, Serve
                 }
                 result.push(spec);
             }
+            ListenerKind::Fd(_) => {
+                result.push(spec);
+            }
         }
     }
     
@@ -141,6 +147,9 @@ pub fn parse_listener_specs(specs: &[String]) -> Result<Vec<ListenerSpec>, Serve
             ListenerKind::Unix { .. } => {
                 // Unix listeners are already added in first pass
             }
+            ListenerKind::Fd(_) => {
+                // Fd listeners are already added in first pass
+            }
         }
     }
     
@@ -158,6 +167,21 @@ fn parse_one_listener(raw: &str) -> Result<ListenerSpec, ServerError> {
     let spec = raw.trim();
     if spec.is_empty() {
         return Err(invalid_spec(raw, "listener must not be empty"));
+    }
+
+    // `fd:N` — 继承一个已监听的文件描述符(systemd socket 激活等)。必须在 TCP/UDS
+    // 解析之前处理, 否则 `fd:3` 会被误当成 mode=fd 的 Unix 路径。
+    if let Some(rest) = spec.strip_prefix("fd:") {
+        let fd = rest
+            .parse::<i32>()
+            .map_err(|_| invalid_spec(raw, "fd: 后必须跟非负整数文件描述符, 如 fd:3"))?;
+        if fd < 0 {
+            return Err(invalid_spec(raw, "fd 不能为负数"));
+        }
+        return Ok(ListenerSpec {
+            label: spec.to_string(),
+            kind: ListenerKind::Fd(fd),
+        });
     }
 
     // Try to parse as TCP address first
@@ -251,6 +275,13 @@ pub async fn bind_listeners(specs: Vec<ListenerSpec>) -> Result<BoundListeners, 
                     listener: BoundListenerKind::Unix(listener),
                 });
             }
+            ListenerKind::Fd(fd) => {
+                let listener = listener_from_fd(*fd, &spec.label)?;
+                listeners.push(BoundListener {
+                    spec,
+                    listener,
+                });
+            }
         }
     }
 
@@ -277,6 +308,69 @@ pub async fn bind_listeners(specs: Vec<ListenerSpec>) -> Result<BoundListeners, 
     Ok(BoundListeners {
         listeners,
         unix_paths,
+    })
+}
+
+/// 从一个已继承的文件描述符(systemd socket 激活等)构造监听对象, 不执行 bind。
+/// 会探测该 fd 究竟是 TCP 还是 Unix 监听套接字: 先按 TCP 试探 `local_addr()`,
+/// 失败再回收 fd 按 Unix 试探。fd 无效(未 listen / 已关闭 / 类型不符)时返回 Bind 错误,
+/// 由调用方向上传播使进程报错退出——这正是 systemd socket 激活期望的行为。
+#[cfg(unix)]
+fn listener_from_fd(fd: i32, label: &str) -> Result<BoundListenerKind, ServerError> {
+    use std::os::unix::io::{FromRawFd, IntoRawFd};
+
+    // 先当作 TCP 监听套接字试探
+    let tcp = unsafe { std::net::TcpListener::from_raw_fd(fd) };
+    if tcp.local_addr().is_ok() {
+        let mut t = tcp;
+        if let Err(source) = t.set_nonblocking(true) {
+            let _ = t.into_raw_fd();
+            return Err(ServerError::Bind {
+                spec: label.to_string(),
+                source,
+            });
+        }
+        let listener = tokio::net::TcpListener::from_std(t).map_err(|source| ServerError::Bind {
+            spec: label.to_string(),
+            source,
+        })?;
+        return Ok(BoundListenerKind::Tcp(listener));
+    }
+
+    // 不是 TCP: 回收 fd(避免 TcpListener drop 时 close), 再按 Unix 试探
+    let fd2 = tcp.into_raw_fd();
+    let uds = unsafe { std::os::unix::net::UnixListener::from_raw_fd(fd2) };
+    if uds.local_addr().is_ok() {
+        let mut u = uds;
+        if let Err(source) = u.set_nonblocking(true) {
+            let _ = u.into_raw_fd();
+            return Err(ServerError::Bind {
+                spec: label.to_string(),
+                source,
+            });
+        }
+        let listener = tokio::net::UnixListener::from_std(u).map_err(|source| ServerError::Bind {
+            spec: label.to_string(),
+            source,
+        })?;
+        return Ok(BoundListenerKind::Unix(listener));
+    }
+
+    let _ = uds.into_raw_fd();
+    Err(ServerError::Bind {
+        spec: label.to_string(),
+        source: std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("fd:{fd} 不是有效的 TCP/Unix 监听套接字(可能未 listen、已关闭或类型不符)"),
+        ),
+    })
+}
+
+#[cfg(not(unix))]
+fn listener_from_fd(_fd: i32, label: &str) -> Result<BoundListenerKind, ServerError> {
+    Err(ServerError::InvalidSpec {
+        spec: label.to_string(),
+        reason: "fd: 监听器仅在 Unix 上受支持".to_string(),
     })
 }
 
@@ -883,6 +977,8 @@ mod tests {
 pub enum ClientTarget {
     Tcp(String),
     Unix(PathBuf),
+    /// 复用一个已连接的 fd(`--address fd:N`), 直接在其上做 WS 读写。
+    Fd(i32),
 }
 
 /// 以客户端身份连接服务端, 发送一条已序列化好的请求文本, 等待并返回响应文本(解析为 JSON)。
@@ -906,19 +1002,80 @@ pub async fn client_request(
             read_one_response(&mut incoming).await
         }
         ClientTarget::Unix(path) => {
-            use tokio_tungstenite::tungstenite::stream::MaybeTlsStream;
             let sock = UnixStream::connect(&path).await?;
             let mut req = "ws://localhost/".into_client_request()?;
             if let Some(t) = token.filter(|s| !s.is_empty()) {
                 let hv = format!("Bearer {t}").parse().map_err(|_| "无效的 token")?;
                 req.headers_mut().insert(header::AUTHORIZATION, hv);
             }
-            let (ws, _) = connect_async(MaybeTlsStream::Plain(sock)).await?;
+            let (ws, _) = client_async(req, sock).await?;
             let (mut sink, mut incoming) = ws.split();
             sink.send(Message::Text(request_text.to_string())).await?;
             read_one_response(&mut incoming).await
         }
+        ClientTarget::Fd(fd) => {
+            #[cfg(unix)]
+            {
+                let mut req = "ws://localhost/".into_client_request()?;
+                if let Some(t) = token.filter(|s| !s.is_empty()) {
+                    let hv = format!("Bearer {t}").parse().map_err(|_| "无效的 token")?;
+                    req.headers_mut().insert(header::AUTHORIZATION, hv);
+                }
+                match connected_stream_from_fd(fd)? {
+                    FdStream::Tcp(s) => {
+                        let (ws, _) = client_async(req, s).await?;
+                        let (mut sink, mut incoming) = ws.split();
+                        sink.send(Message::Text(request_text.to_string())).await?;
+                        read_one_response(&mut incoming).await
+                    }
+                    FdStream::Unix(s) => {
+                        let (ws, _) = client_async(req, s).await?;
+                        let (mut sink, mut incoming) = ws.split();
+                        sink.send(Message::Text(request_text.to_string())).await?;
+                        read_one_response(&mut incoming).await
+                    }
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = (fd, token, request_text);
+                Err("fd: 连接仅在 Unix 上受支持".into())
+            }
+        }
     }
+}
+
+/// ctl 侧复用 fd 时的已连接流类型(TCP 或 Unix), 用于在其上直接跑 WS 握手。
+#[cfg(unix)]
+enum FdStream {
+    Tcp(tokio::net::TcpStream),
+    Unix(tokio::net::UnixStream),
+}
+
+/// 把一个已连接的 fd 包成 tokio 的 TCP/Unix 流。先按已连接 TCP 试探 `peer_addr()`,
+/// 失败再回收 fd 按 Unix 试探。fd 无效或未连接时返回错误。
+#[cfg(unix)]
+fn connected_stream_from_fd(
+    fd: i32,
+) -> Result<FdStream, Box<dyn std::error::Error + Send + Sync>> {
+    use std::os::unix::io::{FromRawFd, IntoRawFd};
+
+    let tcp = unsafe { std::net::TcpStream::from_raw_fd(fd) };
+    if tcp.peer_addr().is_ok() {
+        let mut t = tcp;
+        t.set_nonblocking(true)?;
+        return Ok(FdStream::Tcp(tokio::net::TcpStream::from_std(t)?));
+    }
+
+    let fd2 = tcp.into_raw_fd();
+    let uds = unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd2) };
+    if uds.peer_addr().is_ok() {
+        let mut u = uds;
+        u.set_nonblocking(true)?;
+        return Ok(FdStream::Unix(tokio::net::UnixStream::from_std(u)?));
+    }
+    let _ = uds.into_raw_fd();
+    Err(format!("fd:{fd} 不是已连接的 TCP/Unix socket(可能未连接、已关闭或类型不符)").into())
 }
 
 async fn read_one_response(
