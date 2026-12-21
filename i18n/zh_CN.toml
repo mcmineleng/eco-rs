@@ -3,28 +3,28 @@
 # 可用别名让 zh-CN / zh_Hans 等回退到本文件(见下方 [alias], 需要时启用)。
 
 [locale.zh_CN]
-cli.fatal = "致命错误: ${var:msg}"
-cli.usage_hint = "运行 `${var:cmd} --help` 查看用法"
-cli.help_hint = "运行 `qxeco --help` 查看用法"
+"cli.fatal" = "致命错误: ${var:msg}"
+"cli.usage_hint" = "运行 `${var:cmd} --help` 查看用法"
+"cli.help_hint" = "运行 `qxeco --help` 查看用法"
 
-server.started_bg = "qxeco: 服务端已在后台启动 (pid: ${var:pid}, config: ${var:path})"
+"server.started_bg" = "qxeco: 服务端已在后台启动 (pid: ${var:pid}, config: ${var:path})"
 
-err.need_config_path = "--config 需要一个路径参数"
-err.config_key_empty = "--config-<key> 的 key 不能为空"
-err.config_key_format = "${var:arg} 格式应为 --config-<key>=<值>"
-err.need_address = "--address 需要一个地址参数"
-err.missing_arg = "缺少参数 ${var:name}"
-err.unknown_subcommand = "未知子命令 ${var:cmd}"
+"err.need_config_path" = "--config 需要一个路径参数"
+"err.config_key_empty" = "--config-<key> 的 key 不能为空"
+"err.config_key_format" = "${var:arg} 格式应为 --config-<key>=<值>"
+"err.need_address" = "--address 需要一个地址参数"
+"err.missing_arg" = "缺少参数 ${var:name}"
+"err.unknown_subcommand" = "未知子命令 ${var:cmd}"
 
-ctl.missing_subcommand = "qxeco ctl: 缺少子命令, 运行 `qxeco --help` 查看用法"
-ctl.need_json = "raw 需要一个 JSON 参数"
-ctl.raw_parse = "raw JSON 解析失败: ${var:err}"
-ctl.raw_missing_action = "raw 缺少 action"
-ctl.currency_need_sub = "currency 需要子命令"
-ctl.bind_need_sub = "bind 需要子命令"
-ctl.unknown_update_opt = "未知 update 选项 ${var:opt}"
-ctl.amount_must_be_int = "amount 必须是整数: ${var:val}"
-ctl.decimals_range = "decimals 必须是 0-18"
+"ctl.missing_subcommand" = "qxeco ctl: 缺少子命令, 运行 `qxeco --help` 查看用法"
+"ctl.need_json" = "raw 需要一个 JSON 参数"
+"ctl.raw_parse" = "raw JSON 解析失败: ${var:err}"
+"ctl.raw_missing_action" = "raw 缺少 action"
+"ctl.currency_need_sub" = "currency 需要子命令"
+"ctl.bind_need_sub" = "bind 需要子命令"
+"ctl.unknown_update_opt" = "未知 update 选项 ${var:opt}"
+"ctl.amount_must_be_int" = "amount 必须是整数: ${var:val}"
+"ctl.decimals_range" = "decimals 必须是 0-18"
 
 # 需要别名时取消注释(编码期会展开成实体文件拷贝):
 # [alias]
