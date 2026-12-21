@@ -1,0 +1,27 @@
+# qxeco 框架文案 —— Deutsch (de)
+# Quelldatei: zum Übersetzen/Kompilieren nach .locale; zur Laufzeit nicht gelesen.
+# Nach de.locale kompilieren und unter <cwd>/locale/ ablegen.
+
+[locale.de]
+cli.fatal = "fatal: ${var:msg}"
+cli.usage_hint = "Für die Verwendung `${var:cmd} --help` ausführen"
+cli.help_hint = "Für die Verwendung `qxeco --help` ausführen"
+
+server.started_bg = "qxeco: Server wurde im Hintergrund gestartet (pid: ${var:pid}, config: ${var:path})"
+
+err.need_config_path = "--config benötigt ein Pfad-Argument"
+err.config_key_empty = "--config-<key>: Schlüssel darf nicht leer sein"
+err.config_key_format = "${var:arg} sollte das Format --config-<key>=<value> haben"
+err.need_address = "--address benötigt ein Adress-Argument"
+err.missing_arg = "fehlendes Argument ${var:name}"
+err.unknown_subcommand = "unbekannter Unterbefehl ${var:cmd}"
+
+ctl.missing_subcommand = "qxeco ctl: Unterbefehl fehlt, für die Verwendung `qxeco --help` ausführen"
+ctl.need_json = "raw benötigt ein JSON-Argument"
+ctl.raw_parse = "JSON-Parsing für raw fehlgeschlagen: ${var:err}"
+ctl.raw_missing_action = "raw fehlt action"
+ctl.currency_need_sub = "currency benötigt einen Unterbefehl"
+ctl.bind_need_sub = "bind benötigt einen Unterbefehl"
+ctl.unknown_update_opt = "unbekannte update-Option ${var:opt}"
+ctl.amount_must_be_int = "amount muss eine ganze Zahl sein: ${var:val}"
+ctl.decimals_range = "decimals muss zwischen 0 und 18 liegen"

@@ -1,0 +1,152 @@
+//! 框架日志/提示的国际化。
+//!
+//! 设计(按项目约定):
+//! - domain 固定为 `qxeco`。
+//! - **只内置 C 一份**: `C_BUILTIN` 表写在代码里, 作为最终兜底(任何情况下都有英文文案,
+//!   不会因为缺 `.locale` 而报错)。这也是 qx-locale 的语义——C/POSIX 不产文件、只内置。
+//! - **其余语言全部走动态读取**: 运行期 `set_locale_dir("<cwd>/locale")`, 用户在安装时把
+//!   编译好的 `<lang>.locale` 放进 `<cwd>/locale`。程序不手动 load, 由 qx-locale 按路径读。
+//! - 源 TOML 一语言一份 `xx_XX.toml`, 放在仓库 `locale-src/`(见该目录 README), 仅供翻译与
+//!   编译 `.locale`; 运行期不读 `locale-src/`。
+//!
+//! 注意: 货币名称/描述的 i18n 不走这里, 仍沿用 DB 里的 display_names/description 存储体系。
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use qx_locale::{get_system_locale, get_text, set_domain, set_locale, set_locale_dir};
+
+/// 固定 domain。
+pub const DOMAIN: &str = "qxeco";
+
+/// 运行期查找目录: `<cwd>/locale`。用户自行把编译好的 `.locale` 放这里。
+fn locale_dir() -> PathBuf {
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join("locale")
+}
+
+/// 初始化全局 locale。启动早期调用一次即可。
+///
+/// - 设置查找目录为 `<cwd>/locale`(目录不存在也不致命, 之后取串会回退内置 C)。
+/// - 设置 domain 为 `qxeco`。
+/// - locale 取系统值; C/POSIX 直接设 C, 其余交给 qx-locale(命中动态 `.locale`, 未命中回退 C)。
+pub fn init_i18n() {
+    let dir = locale_dir();
+    // 目录可能不存在, 忽略错误; 取串失败会回退 C_BUILTIN。
+    let _ = set_locale_dir(&[dir]);
+    let _ = set_domain(DOMAIN);
+
+    let sys = get_system_locale().unwrap_or_else(|_| "C".to_string());
+    let normalized = sys.trim();
+    if normalized.is_empty() || normalized == "C" || normalized == "POSIX" {
+        let _ = set_locale("C");
+    } else {
+        // 设失败(非法名等)就退回 C
+        if set_locale(normalized).is_err() {
+            let _ = set_locale("C");
+        }
+    }
+}
+
+/// 取一条文案(无变量)。
+pub fn t(key: &str) -> String {
+    t_vars(key, &HashMap::new())
+}
+
+/// 取一条文案, 支持 `${var:name}` 变量插值。
+///
+/// 顺序: 先走 qx-locale(非 C 语言命中 `<cwd>/locale/*.locale`; C 语言走 qx-locale 自身内置),
+/// 取不到再回退代码内置的 `C_BUILTIN`, 再不行返回 key 本身, 保证永不 panic、永不空。
+pub fn t_vars(key: &str, vars: &HashMap<String, String>) -> String {
+    if let Ok(s) = get_text(key, Some(DOMAIN), None, vars) {
+        return s;
+    }
+    if let Some((_, v)) = C_BUILTIN.iter().find(|(k, _)| *k == key) {
+        return substitute(v, vars);
+    }
+    key.to_string()
+}
+
+/// 极简 `${var:name}` 插值(与 qx-locale 占位符语法的子集一致)。
+fn substitute(tpl: &str, vars: &HashMap<String, String>) -> String {
+    let mut out = String::with_capacity(tpl.len());
+    let mut rest = tpl;
+    while let Some(start) = rest.find("${var:") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 6..];
+        match after.find('}') {
+            Some(end) => {
+                let name = &after[..end];
+                if let Some(v) = vars.get(name) {
+                    out.push_str(v);
+                }
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push_str(&rest[start..]);
+                rest = "";
+                break;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// 内置 C 文案表(英文)。这是程序内部唯一内置的一份; 其他语言走 <cwd>/locale 动态读取。
+/// key 与 locale-src/*.toml 保持一致。
+const C_BUILTIN: &[(&str, &str)] = &[
+    // ---- CLI 通用 ----
+    ("cli.fatal", "fatal: ${var:msg}"),
+    ("cli.usage_hint", "Run `${var:cmd} --help` for usage"),
+    ("cli.help_hint", "Run `qxeco --help` for usage"),
+    // ---- 服务端 ----
+    (
+        "server.started_bg",
+        "qxeco: server started in background (pid: ${var:pid}, config: ${var:path})",
+    ),
+    // ---- 参数解析错误 ----
+    ("err.need_config_path", "--config requires a path argument"),
+    ("err.config_key_empty", "--config-<key>: key must not be empty"),
+    ("err.config_key_format", "${var:arg} should be --config-<key>=<value>"),
+    ("err.need_address", "--address requires an address argument"),
+    ("err.missing_arg", "missing argument ${var:name}"),
+    ("err.unknown_subcommand", "unknown subcommand ${var:cmd}"),
+    // ---- ctl ----
+    ("ctl.missing_subcommand", "qxeco ctl: missing subcommand, run `qxeco --help` for usage"),
+    ("ctl.need_json", "raw requires a JSON argument"),
+    ("ctl.raw_parse", "raw JSON parse failed: ${var:err}"),
+    ("ctl.raw_missing_action", "raw missing action"),
+    ("ctl.currency_need_sub", "currency requires a subcommand"),
+    ("ctl.bind_need_sub", "bind requires a subcommand"),
+    ("ctl.unknown_update_opt", "unknown update option ${var:opt}"),
+    ("ctl.amount_must_be_int", "amount must be an integer: ${var:val}"),
+    ("ctl.decimals_range", "decimals must be 0-18"),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn substitute_replaces_vars() {
+        let mut v = HashMap::new();
+        v.insert("name".to_string(), "Alice".to_string());
+        assert_eq!(substitute("hi ${var:name}!", &v), "hi Alice!");
+    }
+
+    #[test]
+    fn fallback_to_c_builtin() {
+        // 未 init 也能从内置 C 表拿到英文兜底
+        let s = t_vars("err.missing_arg", {
+            let mut m = HashMap::new();
+            m.insert("name".to_string(), "uid".to_string());
+            m
+        });
+        assert_eq!(s, "missing argument uid");
+    }
+
+    #[test]
+    fn unknown_key_returns_key() {
+        assert_eq!(t("no.such.key"), "no.such.key");
+    }
+}

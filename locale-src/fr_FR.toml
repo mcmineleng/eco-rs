@@ -1,0 +1,27 @@
+# qxeco 框架文案 —— Français (fr_FR)
+# Fichier source : pour la traduction/compilation .locale ; non lu à l'exécution.
+# Compile en fr_FR.locale et place-le dans <cwd>/locale/.
+
+[locale.fr_FR]
+cli.fatal = "fatal : ${var:msg}"
+cli.usage_hint = "Exécutez `${var:cmd} --help` pour l'utilisation"
+cli.help_hint = "Exécutez `qxeco --help` pour l'utilisation"
+
+server.started_bg = "qxeco : serveur démarré en arrière-plan (pid : ${var:pid}, config : ${var:path})"
+
+err.need_config_path = "--config nécessite un argument de chemin"
+err.config_key_empty = "--config-<key> : la clé ne doit pas être vide"
+err.config_key_format = "${var:arg} doit être au format --config-<key>=<value>"
+err.need_address = "--address nécessite un argument d'adresse"
+err.missing_arg = "argument manquant : ${var:name}"
+err.unknown_subcommand = "sous-commande inconnue : ${var:cmd}"
+
+ctl.missing_subcommand = "qxeco ctl : sous-commande manquante, exécutez `qxeco --help` pour l'utilisation"
+ctl.need_json = "raw nécessite un argument JSON"
+ctl.raw_parse = "échec de l'analyse JSON de raw : ${var:err}"
+ctl.raw_missing_action = "action manquante dans raw"
+ctl.currency_need_sub = "currency nécessite une sous-commande"
+ctl.bind_need_sub = "bind nécessite une sous-commande"
+ctl.unknown_update_opt = "option de update inconnue : ${var:opt}"
+ctl.amount_must_be_int = "amount doit être un entier : ${var:val}"
+ctl.decimals_range = "decimals doit être compris entre 0 et 18"

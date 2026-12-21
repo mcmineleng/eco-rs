@@ -32,6 +32,10 @@ chrono = "0.4"
 sqlx = { version = "0.8", default-features = false, features = ["sqlite", "runtime-tokio"] }
 http = "1"
 
+# 框架日志/提示 i18n。domain = qxeco; 只内置 C(见 src/i18n.rs), 其余语言走 <cwd>/locale 动态读取。
+# 注: crates.io 目前是 0.1.0-rc1, 0.2 由本地 [patch] 提供(用户自管, 这里按 0.2 声明)。
+qx-locale = "0.2"
+
 # --start-server 脱离控制终端 (cfg 隔离, 均不链接 libc):
 #   - Unix:   rustix 的 linux_raw 后端直发 setsid syscall (纯 Rust, 不链 libc;
 #             非 Linux 的 Unix 自动回退 rustix 的 libc 后端)

@@ -1,0 +1,27 @@
+# qxeco 框架文案 —— Español (es_ES)
+# Archivo fuente: para traducir/compilar .locale; no se lee en tiempo de ejecución.
+# Compila a es_ES.locale y colócalo en <cwd>/locale/.
+
+[locale.es_ES]
+cli.fatal = "fatal: ${var:msg}"
+cli.usage_hint = "Ejecuta `${var:cmd} --help` para ver el uso"
+cli.help_hint = "Ejecuta `qxeco --help` para ver el uso"
+
+server.started_bg = "qxeco: servidor iniciado en segundo plano (pid: ${var:pid}, config: ${var:path})"
+
+err.need_config_path = "--config requiere un argumento de ruta"
+err.config_key_empty = "--config-<key>: la clave no puede estar vacía"
+err.config_key_format = "${var:arg} debe tener el formato --config-<key>=<value>"
+err.need_address = "--address requiere un argumento de dirección"
+err.missing_arg = "falta el argumento ${var:name}"
+err.unknown_subcommand = "subcomando desconocido: ${var:cmd}"
+
+ctl.missing_subcommand = "qxeco ctl: falta el subcomando; ejecuta `qxeco --help` para ver el uso"
+ctl.need_json = "raw requiere un argumento JSON"
+ctl.raw_parse = "falló el análisis JSON de raw: ${var:err}"
+ctl.raw_missing_action = "falta action en raw"
+ctl.currency_need_sub = "currency requiere un subcomando"
+ctl.bind_need_sub = "bind requiere un subcomando"
+ctl.unknown_update_opt = "opción de update desconocida: ${var:opt}"
+ctl.amount_must_be_int = "amount debe ser un entero: ${var:val}"
+ctl.decimals_range = "decimals debe estar entre 0 y 18"

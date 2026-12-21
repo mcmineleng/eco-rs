@@ -322,7 +322,7 @@ fn listener_from_fd(fd: i32, label: &str) -> Result<BoundListenerKind, ServerErr
     // 先当作 TCP 监听套接字试探
     let tcp = unsafe { std::net::TcpListener::from_raw_fd(fd) };
     if tcp.local_addr().is_ok() {
-        let mut t = tcp;
+        let t = tcp;
         if let Err(source) = t.set_nonblocking(true) {
             let _ = t.into_raw_fd();
             return Err(ServerError::Bind {
@@ -341,7 +341,7 @@ fn listener_from_fd(fd: i32, label: &str) -> Result<BoundListenerKind, ServerErr
     let fd2 = tcp.into_raw_fd();
     let uds = unsafe { std::os::unix::net::UnixListener::from_raw_fd(fd2) };
     if uds.local_addr().is_ok() {
-        let mut u = uds;
+        let u = uds;
         if let Err(source) = u.set_nonblocking(true) {
             let _ = u.into_raw_fd();
             return Err(ServerError::Bind {
@@ -1062,7 +1062,7 @@ fn connected_stream_from_fd(
 
     let tcp = unsafe { std::net::TcpStream::from_raw_fd(fd) };
     if tcp.peer_addr().is_ok() {
-        let mut t = tcp;
+        let t = tcp;
         t.set_nonblocking(true)?;
         return Ok(FdStream::Tcp(tokio::net::TcpStream::from_std(t)?));
     }
@@ -1070,7 +1070,7 @@ fn connected_stream_from_fd(
     let fd2 = tcp.into_raw_fd();
     let uds = unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd2) };
     if uds.peer_addr().is_ok() {
-        let mut u = uds;
+        let u = uds;
         u.set_nonblocking(true)?;
         return Ok(FdStream::Unix(tokio::net::UnixStream::from_std(u)?));
     }

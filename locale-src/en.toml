@@ -1,0 +1,28 @@
+# qxeco 框架文案 —— English (generic, en)
+# 英美合并: 技术术语层面美式/英式无实质差异, 故只用通用 en, 不再区分 en_US/en_GB。
+# 源文件: 供翻译与编译 .locale 使用; 运行期不读。编译成 en.locale 放到 <cwd>/locale/。
+# 注意: C/POSIX 不产文件, 已内置在程序里(src/i18n.rs 的 C_BUILTIN), 内容与本文件等价。
+
+[locale.en]
+cli.fatal = "fatal: ${var:msg}"
+cli.usage_hint = "Run `${var:cmd} --help` for usage"
+cli.help_hint = "Run `qxeco --help` for usage"
+
+server.started_bg = "qxeco: server started in background (pid: ${var:pid}, config: ${var:path})"
+
+err.need_config_path = "--config requires a path argument"
+err.config_key_empty = "--config-<key>: key must not be empty"
+err.config_key_format = "${var:arg} should be --config-<key>=<value>"
+err.need_address = "--address requires an address argument"
+err.missing_arg = "missing argument ${var:name}"
+err.unknown_subcommand = "unknown subcommand ${var:cmd}"
+
+ctl.missing_subcommand = "qxeco ctl: missing subcommand, run `qxeco --help` for usage"
+ctl.need_json = "raw requires a JSON argument"
+ctl.raw_parse = "raw JSON parse failed: ${var:err}"
+ctl.raw_missing_action = "raw missing action"
+ctl.currency_need_sub = "currency requires a subcommand"
+ctl.bind_need_sub = "bind requires a subcommand"
+ctl.unknown_update_opt = "unknown update option ${var:opt}"
+ctl.amount_must_be_int = "amount must be an integer: ${var:val}"
+ctl.decimals_range = "decimals must be 0-18"
