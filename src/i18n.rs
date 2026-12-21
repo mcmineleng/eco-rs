@@ -13,11 +13,16 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use qx_locale::{get_system_locale, get_text, set_domain, set_locale, set_locale_dir};
+use qx_locale::{get_system_locale, get_text, set_domain, set_locale_dir};
 
 /// 固定 domain。
 pub const DOMAIN: &str = "qxeco";
+
+/// 系统语言是否为 C/POSIX。是则取串直接走内置 `C_BUILTIN`; 否则交给 qx-locale 的 `get_text`
+/// (未 set_locale 时它经 fallback 自动采用系统语言)。由 `init_i18n` 设定。
+static USE_BUILTIN: AtomicBool = AtomicBool::new(true);
 
 /// 运行期查找目录: `<cwd>/locale`。用户自行把编译好的 `.locale` 放这里。
 fn locale_dir() -> PathBuf {
@@ -26,25 +31,20 @@ fn locale_dir() -> PathBuf {
 
 /// 初始化全局 locale。启动早期调用一次即可。
 ///
-/// - 设置查找目录为 `<cwd>/locale`(目录不存在也不致命, 之后取串会回退内置 C)。
+/// - 设置查找目录为 `<cwd>/locale`(目录不存在也不致命)。
 /// - 设置 domain 为 `qxeco`。
-/// - locale 取系统值; C/POSIX 直接设 C, 其余交给 qx-locale(命中动态 `.locale`, 未命中回退 C)。
+/// - **不手动 `set_locale`**: 交给 qx-locale 自己按系统 locale 做 fallback。
+/// - 仅用 `get_system_locale` 判断系统语言是否为 C/POSIX: 是则取串走内置 `C_BUILTIN`;
+///   否则交给 `get_text`(未设 locale 时经 fallback 自动采用系统语言, 命中 `<cwd>/locale/*.locale`)。
 pub fn init_i18n() {
     let dir = locale_dir();
-    // 目录可能不存在, 忽略错误; 取串失败会回退 C_BUILTIN。
     let _ = set_locale_dir(&[dir]);
     let _ = set_domain(DOMAIN);
 
     let sys = get_system_locale().unwrap_or_else(|_| "C".to_string());
     let normalized = sys.trim();
-    if normalized.is_empty() || normalized == "C" || normalized == "POSIX" {
-        let _ = set_locale("C");
-    } else {
-        // 设失败(非法名等)就退回 C
-        if set_locale(normalized).is_err() {
-            let _ = set_locale("C");
-        }
-    }
+    let is_c = normalized.is_empty() || normalized == "C" || normalized == "POSIX";
+    USE_BUILTIN.store(is_c, Ordering::Relaxed);
 }
 
 /// 取一条文案(无变量)。
@@ -54,11 +54,14 @@ pub fn t(key: &str) -> String {
 
 /// 取一条文案, 支持 `${var:name}` 变量插值。
 ///
-/// 顺序: 先走 qx-locale(非 C 语言命中 `<cwd>/locale/*.locale`; C 语言走 qx-locale 自身内置),
-/// 取不到再回退代码内置的 `C_BUILTIN`, 再不行返回 key 本身, 保证永不 panic、永不空。
+/// - 系统语言为 C/POSIX(`USE_BUILTIN`): 直接用代码内置 `C_BUILTIN`。
+/// - 否则: 走 qx-locale `get_text`(未设 locale, 经 fallback 自动采用系统语言, 命中动态
+///   `.locale`); 取不到再回退 `C_BUILTIN`, 再不行返回 key 本身。永不 panic、永不空。
 pub fn t_vars(key: &str, vars: &HashMap<String, String>) -> String {
-    if let Ok(s) = get_text(key, Some(DOMAIN), None, vars) {
-        return s;
+    if !USE_BUILTIN.load(Ordering::Relaxed) {
+        if let Ok(s) = get_text(key, Some(DOMAIN), None, vars) {
+            return s;
+        }
     }
     if let Some((_, v)) = C_BUILTIN.iter().find(|(k, _)| *k == key) {
         return substitute(v, vars);
