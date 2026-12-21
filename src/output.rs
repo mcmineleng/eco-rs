@@ -1,0 +1,247 @@
+//! ctl 输出渲染：人类友好（默认，TTY 感知 + 颜色）与原始 JSON（`--json`）。
+//!
+//! 颜色/格式决策（遵循 CLI 惯例）：
+//! - 是否上色：TTY 才上色；但若设置了强制色环境变量
+//!   （`COLOR_FORCE` / `FORCE_COLOR` / `MAKE_TERMERR` / `MAKE_TERMOUT`），
+//!   无论是否 TTY 都上色。
+//! - 格式一致性：**是否 TTY 不改变输出“结构”**。默认（非 --json）一律渲染
+//!   人类友好格式；显式 `--json` 才输出原始 JSON（给脚本/管道消费）。
+//!   也就是说：重定向到文件仍是同样的友好文本，只是没有颜色控制码。
+
+use serde_json::Value;
+use std::io::IsTerminal;
+
+/// 强制着色的环境变量（任一存在且非 "0"/"" 即强制有色）。
+const FORCE_COLOR_VARS: &[&str] = &["COLOR_FORCE", "FORCE_COLOR", "MAKE_TERMERR", "MAKE_TERMOUT"];
+
+pub struct Renderer {
+    color: bool,
+}
+
+impl Renderer {
+    /// 依据 stdout 是否 TTY + 强制色环境变量决定着色。
+    pub fn stdout() -> Self {
+        Self::for_tty(std::io::stdout().is_terminal())
+    }
+
+    /// 依据 stderr 是否 TTY + 强制色环境变量决定着色。
+    /// 人类可读输出走 stderr，故颜色应看 stderr 是否为终端。
+    pub fn stderr() -> Self {
+        Self::for_tty(std::io::stderr().is_terminal())
+    }
+
+    fn for_tty(is_tty: bool) -> Self {
+        let forced = FORCE_COLOR_VARS
+            .iter()
+            .any(|k| matches!(std::env::var(k), Ok(v) if v != "0"));
+        let color = forced || is_tty;
+        Self { color }
+    }
+
+    fn paint(&self, s: &str, code: &str) -> String {
+        if self.color {
+            format!("\x1b[{}m{}\x1b[0m", code, s)
+        } else {
+            s.to_string()
+        }
+    }
+
+    fn bold(&self, s: &str) -> String {
+        self.paint(s, "1")
+    }
+    fn dim(&self, s: &str) -> String {
+        self.paint(s, "2")
+    }
+    fn green(&self, s: &str) -> String {
+        self.paint(s, "32")
+    }
+    fn red(&self, s: &str) -> String {
+        self.paint(s, "31")
+    }
+    fn cyan(&self, s: &str) -> String {
+        self.paint(s, "36")
+    }
+    fn yellow(&self, s: &str) -> String {
+        self.paint(s, "33")
+    }
+
+    /// 渲染控制命令的 JSON 响应。
+    /// `json_mode=true` 时原样美化打印 JSON；否则按人类友好格式渲染。
+    pub fn render_response(&self, resp: &Value, json_mode: bool) -> String {
+        if json_mode {
+            return serde_json::to_string_pretty(resp).unwrap_or_else(|_| resp.to_string());
+        }
+        // 错误响应：{error:{code,message,data?}}
+        if let Some(err) = resp.get("error") {
+            if !err.is_null() {
+                return self.render_error(err);
+            }
+        }
+        let result = resp.get("result").unwrap_or(&Value::Null);
+        self.render_result(result)
+    }
+
+    fn render_error(&self, err: &Value) -> String {
+        let code = err.get("code").and_then(Value::as_i64).unwrap_or(0);
+        let msg = err.get("message").and_then(Value::as_str).unwrap_or("unknown error");
+        let mut out = String::new();
+        out.push_str(&format!("{} {}\n", self.red("error"), self.bold(msg)));
+        out.push_str(&format!("  {} {}\n", self.dim("code"), code));
+        if let Some(data) = err.get("data").filter(|d| !d.is_null()) {
+            out.push_str(&format!("  {}\n", self.dim(&serde_json::to_string(data).unwrap_or_default())));
+        }
+        out
+    }
+
+    fn render_result(&self, result: &Value) -> String {
+        match result {
+            Value::Object(map) => {
+                // currency list: { currencies:[...], main_currency }
+                if let Some(arr) = map.get("currencies").and_then(Value::as_array) {
+                    let mut out = String::new();
+                    out.push_str(&self.render_currency_table(arr, map.get("main_currency").and_then(Value::as_str)));
+                    return out;
+                }
+                // 通用对象：kv 两列
+                self.render_kv(map)
+            }
+            Value::Array(arr) => self.render_generic_list(arr),
+            other => self.render_scalar(other),
+        }
+    }
+
+    fn render_currency_table(&self, arr: &[Value], main: Option<&str>) -> String {
+        let mut out = String::new();
+        if arr.is_empty() {
+            out.push_str(&self.dim("(no currencies)"));
+            out.push('\n');
+            return out;
+        }
+        // 表头
+        let header = format!(
+            "{:<12} {:<6} {:<8} {:>12}  {}",
+            "ID", "SYM", "DECIMALS", "SUPPLY", "CREATED"
+        );
+        out.push_str(&self.bold(&header));
+        out.push('\n');
+        out.push_str(&self.dim(&"-".repeat(header.len())));
+        out.push('\n');
+        for c in arr {
+            let id = c.get("id").and_then(Value::as_str).unwrap_or("");
+            let sym = c.get("symbol").and_then(Value::as_str).unwrap_or("");
+            let dec = c.get("decimals").and_then(Value::as_u64).unwrap_or(0);
+            let supply = c.get("total_supply").and_then(Value::as_i64).unwrap_or(0);
+            let created = c.get("created_at").and_then(Value::as_i64).unwrap_or(0);
+            let is_main = main == Some(id);
+            let id_cell = if is_main { self.green(&format!("{id}*")) } else { id.to_string() };
+            let row = format!(
+                "{:<12} {:<6} {:<8} {:>12}  {}",
+                id_cell,
+                self.cyan(sym),
+                dec,
+                supply,
+                self.dim(&format_ts(created))
+            );
+            out.push_str(&row);
+            out.push('\n');
+            // description / display_names 有内容时缩进展开
+            if let Some(dn) = c.get("display_names").and_then(Value::as_object).filter(|m| !m.is_empty()) {
+                for (k, v) in dn {
+                    if let Some(s) = v.as_str() {
+                        out.push_str(&format!("    {}: {}\n", self.yellow(k), s));
+                    }
+                }
+            }
+        }
+        out.push_str(&self.dim(&format!("\n(main currency marked with *: {})", main.unwrap_or("(none)"))));
+        out.push('\n');
+        out
+    }
+
+    fn render_kv(&self, map: &serde_json::Map<String, Value>) -> String {
+        let mut out = String::new();
+        let mut rendered = 0;
+        for (k, v) in map {
+            match v {
+                Value::Object(_) | Value::Array(_) => {
+                    out.push_str(&format!("{}:\n", self.bold(k)));
+                    out.push_str(&self.render_result(v));
+                }
+                _ => {
+                    out.push_str(&format!("{:<16} {}\n", self.bold(&format!("{k}:")), self.render_scalar(v)));
+                }
+            }
+            rendered += 1;
+        }
+        if rendered == 0 {
+            out.push_str(&self.dim("(empty)"));
+            out.push('\n');
+        }
+        out
+    }
+
+    fn render_generic_list(&self, arr: &[Value]) -> String {
+        let mut out = String::new();
+        if arr.is_empty() {
+            out.push_str(&self.dim("(empty)"));
+            out.push('\n');
+            return out;
+        }
+        for (i, v) in arr.iter().enumerate() {
+            out.push_str(&format!("[{}]\n", self.bold(&i.to_string())));
+            out.push_str(&self.render_result(v));
+            if i + 1 < arr.len() {
+                out.push('\n');
+            }
+        }
+        out
+    }
+
+    fn render_scalar(&self, v: &Value) -> String {
+        match v {
+            Value::String(s) => s.clone(),
+            Value::Null => self.dim("null"),
+            other => other.to_string(),
+        }
+    }
+}
+
+/// unix 秒 → 简单可读时间（UTC）。避免引入时间 crate。
+fn format_ts(secs: i64) -> String {
+    if secs <= 0 {
+        return "-".to_string();
+    }
+    let days = secs / 86400;
+    let rem = secs % 86400;
+    let (hh, mm, ss) = (rem / 3600, (rem % 3600) / 60, rem % 60);
+    // 由 days 推算日期（1970-01-01 起）
+    let mut y: i64 = 1970;
+    let mut d = days;
+    loop {
+        let len = if is_leap(y) { 366 } else { 365 };
+        if d < len {
+            break;
+        }
+        d -= len;
+        y += 1;
+    }
+    let ml: [i64; 12] = if is_leap(y) {
+        [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    } else {
+        [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    };
+    let mut mo = 0usize;
+    let mut day = d;
+    for (i, &x) in ml.iter().enumerate() {
+        if day < x {
+            mo = i;
+            break;
+        }
+        day -= x;
+    }
+    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}Z", y, mo + 1, day + 1, hh, mm, ss)
+}
+
+fn is_leap(y: i64) -> bool {
+    (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+}

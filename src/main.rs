@@ -14,21 +14,28 @@ use tokio::sync::watch;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
+mod output;
+
 const DEFAULT_CTL_SOCK: &str = "/run/qxeco/control.sock";
 
 #[tokio::main]
 async fn main() {
-    init_tracing();
     i18n::init_i18n();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let result = match Mode::parse(&args) {
+    let parsed = Mode::parse(&args);
+    // ctl / help 是短命命令：不初始化 tracing 日志（避免污染 stdout/stderr 与机器输出）。
+    let is_ctl = matches!(parsed, Ok(Mode::Ctl { .. }));
+    if !is_ctl {
+        init_tracing();
+    }
+    let result = match parsed {
         Ok(Mode::Help) => {
             print_help();
             Ok(())
         }
         Ok(Mode::Server { opts }) => run_server(opts, false).await,
         Ok(Mode::StartServer { opts }) => run_server(opts, true).await,
-        Ok(Mode::Ctl { address, rest }) => run_ctl(address, rest).await,
+        Ok(Mode::Ctl { address, json, no_human_fmt, rest }) => run_ctl(address, json, no_human_fmt, rest).await,
         Err(msg) => {
             eprintln!("qxeco: {msg}");
             eprintln!("{}", t("cli.help_hint"));
@@ -36,7 +43,9 @@ async fn main() {
         }
     };
     if let Err(err) = result {
-        error!(error = %err, "fatal error");
+        if !is_ctl {
+            error!(error = %err, "fatal error");
+        }
         eprintln!("{}", t_vars("cli.fatal", kv("msg", err.to_string())));
         std::process::exit(1);
     }
@@ -57,6 +66,7 @@ fn init_tracing() {
         .with_target(false)
         .with_thread_ids(true)
         .with_thread_names(true)
+        .with_ansi(false)
         .try_init();
 }
 
@@ -66,7 +76,7 @@ enum Mode {
     Help,
     Server { opts: ServerOpts },
     StartServer { opts: ServerOpts },
-    Ctl { address: Option<String>, rest: Vec<String> },
+    Ctl { address: Option<String>, json: bool, no_human_fmt: bool, rest: Vec<String> },
 }
 
 #[derive(Default)]
@@ -136,6 +146,8 @@ impl Mode {
 
 fn parse_ctl(args: &[String]) -> Result<Mode, String> {
     let mut address: Option<String> = None;
+    let mut json = false;
+    let mut no_human_fmt = false;
     let mut rest: Vec<String> = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -150,12 +162,19 @@ fn parse_ctl(args: &[String]) -> Result<Mode, String> {
         } else if let Some(v) = a.strip_prefix("--address=") {
             address = Some(v.to_string());
             i += 1;
+        } else if a == "--json" {
+            // 兼容保留：JSON 恒定走 stdout，故此处为 no-op（不再抑制人类输出）。
+            json = true;
+            i += 1;
+        } else if a == "--no-human-fmt" {
+            no_human_fmt = true;
+            i += 1;
         } else {
             rest.push(args[i].clone());
             i += 1;
         }
     }
-    Ok(Mode::Ctl { address, rest })
+    Ok(Mode::Ctl { address, json, no_human_fmt, rest })
 }
 
 fn print_help() {
@@ -181,6 +200,9 @@ fn print_help() {
      TCP:  127.0.0.1:12345
      Unix: unix:/tmp/123456.sock  或  unix:///tmp/123456.sock
      Fd:   fd:3              复用已连接的 fd(在其上直接跑 WS)
+  --json                    (兼容保留) JSON 恒定输出到 stdout
+  --no-human-fmt            关闭人类可读输出(默认走 stderr); 管道取 JSON 时常用
+  输出流: JSON→stdout(机器/管道), 人类可读→stderr(人眼); 两者可同时存在
 
 子命令一览:
   currency list
@@ -410,7 +432,12 @@ fn daemon_spawn(opts: &ServerOpts) -> Result<u32, Box<dyn std::error::Error>> {
 
 // ---------------- 控制客户端 ----------------
 
-async fn run_ctl(address: Option<String>, rest: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
+async fn run_ctl(
+    address: Option<String>,
+    _json: bool,
+    no_human_fmt: bool,
+    rest: Vec<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
     if rest.is_empty() {
         eprintln!("{}", t("ctl.missing_subcommand"));
         std::process::exit(2);
@@ -419,7 +446,14 @@ async fn run_ctl(address: Option<String>, rest: Vec<String>) -> Result<(), Box<d
     let (method, params) = build_request(&rest)?;
     let token = read_token_from_default_config();
     let resp = ctl_call(&addr, token.as_deref(), &method, params).await?;
+
+    // 双流：JSON 恒定走 stdout（机器/管道消费）；人类可读走 stderr（人眼看）。
+    // 两者走不同 fd，互不干扰，可同时存在。--no-human-fmt 关闭 stderr 人类输出。
     println!("{}", serde_json::to_string_pretty(&resp)?);
+    if !no_human_fmt {
+        let renderer = output::Renderer::stderr();
+        eprint!("{}", renderer.render_response(&resp, false));
+    }
     Ok(())
 }
 
