@@ -17,7 +17,7 @@ LOCALE_SRC   ?= i18n_outputs
 LOCALE_DST   ?= test_data/locale
 DOMAIN       ?= qxeco
 
-.PHONY: build debug cargo run test clean fmt clippy check doc \
+.PHONY: build debug cargo run debug-run test clean fmt clippy check doc \
         mvlocale mvlocale-clean build-locale help
 
 ## 默认目标: release 构建
@@ -32,9 +32,13 @@ debug:
 cargo:
 	@$(CARGO) $(CARGO_ARG)
 
-## 运行
+## 运行 (release)
 run:
 	@$(CARGO) run $(PROFILE_FLAG) $(CARGO_ARG)
+
+## 运行 (debug, 不带 --release, 编译快/带调试符号)
+debug-run:
+	@$(CARGO) run $(CARGO_ARG)
 
 ## 测试
 test:
@@ -102,7 +106,9 @@ help:
 	@echo "  make build [CARGO_ARG=...]   默认 release 构建"
 	@echo "  make debug [CARGO_ARG=...]   debug 构建"
 	@echo "  make cargo CARGO_ARG=\"...\"  直通 cargo (如 CARGO_ARG=\"build --release\")"
-	@echo "  make run/test/check/fmt/clippy/doc"
+	@echo "  make run          release 运行"
+	@echo "  make debug-run    debug 运行 (不带 --release)"
+	@echo "  make test/check/fmt/clippy/doc"
 	@echo "  make build-locale            触发 build.rs 生成 i18n_outputs/"
 	@echo "  make mvlocale                递归搬运 *.locale -> test_data/locale, 保留 <语言>/<域>.locale 结构(不拍平)"
 	@echo "  make mvlocale-clean          仅清 test_data/locale"
