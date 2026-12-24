@@ -420,7 +420,6 @@ fn to_value<T: serde::Serialize>(value: &T) -> Result<Value, RpcError> {
         .map_err(|err| RpcError::new(STORAGE_ERROR, format!("serialization error: {err}")))
 }
 
-#[derive(Debug, Deserialize)]
 struct CurrencyCreateParams {
     id: String,
     #[serde(default)]
@@ -433,7 +432,6 @@ struct CurrencyCreateParams {
     decimals: u8,
 }
 
-#[derive(Debug, Deserialize)]
 struct CurrencyUpdateParams {
     id: String,
     #[serde(default)]
@@ -448,7 +446,6 @@ struct CurrencyUpdateParams {
     decimals: Option<u8>,
 }
 
-#[derive(Debug, Deserialize)]
 struct CurrencyIdParams {
     id: String,
 }
@@ -456,7 +453,6 @@ struct CurrencyIdParams {
 #[derive(Debug, Default, Deserialize)]
 struct EmptyParams {}
 
-#[derive(Debug, Deserialize)]
 struct TransferParams {
     from: String,
     to: String,
@@ -467,7 +463,6 @@ struct TransferParams {
     memo: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
 struct MintParams {
     to: String,
     amount: i64,
@@ -477,7 +472,6 @@ struct MintParams {
     memo: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
 struct BurnParams {
     from: String,
     amount: i64,
@@ -487,7 +481,6 @@ struct BurnParams {
     memo: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
 struct TransactionListParams {
     uid: String,
     #[serde(default)]
@@ -596,8 +589,8 @@ async fn dispatch(
         }
         "transfer" => {
             let p: TransferParams = parse_params(params)?;
-            require_non_empty("from", require_wallet(&p.from)))?;
-            require_non_empty("to", require_wallet(&p.to)))?;
+            require_wallet(&p.from)?;
+            require_wallet(&p.to)?;
             if p.from == p.to {
                 return Err(invalid_params("from and to must be different accounts"));
             }
@@ -605,7 +598,7 @@ async fn dispatch(
             let currency = resolve_currency(state, p.currency).await?;
             let outcome = state
                 .storage
-                .apply_transfer(require_wallet(&p.from)), require_wallet(&p.to)), &currency, p.amount, p.memo)
+                .apply_transfer(require_wallet(&p.from)?, require_wallet(&p.to)?, &currency, p.amount, p.memo)
                 .await?;
             let result = json!({
                 "tx_id": outcome.tx.id,
@@ -617,12 +610,12 @@ async fn dispatch(
         }
         "mint" => {
             let p: MintParams = parse_params(params)?;
-            require_non_empty("to", require_wallet(&p.to)))?;
+            require_wallet(&p.to)?;
             validate_amount(p.amount)?;
             let currency = resolve_currency(state, p.currency).await?;
             let outcome = state
                 .storage
-                .apply_mint(require_wallet(&p.to)), &currency, p.amount, p.memo)
+                .apply_mint(require_wallet(&p.to)?, &currency, p.amount, p.memo)
                 .await?;
             let new_balance = outcome.to_balance.unwrap_or(0);
             let result = json!({
@@ -636,12 +629,12 @@ async fn dispatch(
         }
         "burn" => {
             let p: BurnParams = parse_params(params)?;
-            require_non_empty("from", require_wallet(&p.from)))?;
+            require_wallet(&p.from)?;
             validate_amount(p.amount)?;
             let currency = resolve_currency(state, p.currency).await?;
             let outcome = state
                 .storage
-                .apply_burn(require_wallet(&p.from)), &currency, p.amount, p.memo)
+                .apply_burn(require_wallet(&p.from)?, &currency, p.amount, p.memo)
                 .await?;
             let new_balance = outcome.from_balance.unwrap_or(0);
             let result = json!({
@@ -655,7 +648,7 @@ async fn dispatch(
         }
         "transaction.list" => {
             let p: TransactionListParams = parse_params(params)?;
-            require_non_empty("uid", require_wallet(&p.uid)))?;
+            require_wallet(&p.uid)?;
             let currency = resolve_currency(state, p.currency).await?;
             let limit = p.limit.unwrap_or(DEFAULT_TX_LIMIT);
             if limit <= 0 {
@@ -667,7 +660,7 @@ async fn dispatch(
             // Fetch one extra row to determine whether another page exists.
             let mut transactions = state
                 .storage
-                .list_transactions(require_wallet(&p.uid)), &currency, limit + 1, cursor.as_deref())
+                .list_transactions(require_wallet(&p.uid)?, &currency, limit + 1, cursor.as_deref())
                 .await?;
             let has_more = transactions.len() as i64 > limit;
             if has_more {
