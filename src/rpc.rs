@@ -11,7 +11,7 @@ use crate::server::{AppState, Broadcast, ClientInfo};
 use crate::storage::StorageError;
 
 // Protocol version + application error codes.
-pub // 错误码统一定义在 `crate::error_code`（`a.b.c` 字符串），此处再导出以兼容既有引用。
+// 错误码统一定义在 `crate::error_code`（`a.b.c` 字符串），此处再导出以兼容既有引用。
 pub use crate::error_code::{
     WALLET_NOT_A_HOLDER,
     AUTH_FAILED, CURRENCY_NOT_FOUND, INSUFFICIENT_BALANCE, INVALID_PARAMS, INVALID_REQUEST,

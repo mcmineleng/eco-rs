@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod bus;
 pub mod bind;
 pub mod config;
 pub mod i18n;

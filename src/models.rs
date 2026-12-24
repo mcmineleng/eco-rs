@@ -172,7 +172,8 @@ pub struct BindEntry {
     pub uid: String,
     pub expires_at: i64,
     pub consumed: bool,
-}\n
+}
+
 // ── 钱包模型 ────────────────────────────────────────────
 /// 钱包持有关系的一行：某个 `platform_uid` 持有某个 `wallet_id`。
 /// 同一个 `wallet_id` 可以被多个 `platform_uid` 持有；同一个 `platform_uid`

@@ -252,7 +252,8 @@ pub(crate) fn checked_add(a: i64, b: i64) -> Result<i64, StorageError> {
 pub(crate) fn checked_sub(a: i64, b: i64) -> Result<i64, StorageError> {
     a.checked_sub(b)
         .ok_or_else(|| StorageError::InvalidAmount("amount causes integer underflow".to_string()))
-}\n
+}
+
 /// 移除持有关系的结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RemoveWalletOutcome {
