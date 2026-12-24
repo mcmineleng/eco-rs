@@ -507,7 +507,7 @@ fn require_wallet(raw: &str) -> Result<&str, RpcError> {
 
 async fn dispatch(
     state: &AppState,
-    client_id: u64,
+    _client_id: u64,
     method: &str,
     params: Map<String, Value>,
 ) -> Result<(Value, Vec<Broadcast>), RpcError> {

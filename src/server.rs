@@ -3,6 +3,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use dashmap::DashMap;
@@ -25,6 +26,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, error, info, warn};
 
 use crate::auth::AuthManager;
+use crate::bus::PLATFORM_ID_HEADER;
 use crate::bind::BindBus;
 use crate::rpc;
 use crate::storage::Storage;
@@ -629,6 +631,22 @@ async fn accept_unix(
     }
 }
 
+/// 校验并归一化握手阶段的平台 ID：必须存在、是合法 UTF-8、长度 1..=200。
+fn parse_platform_id(value: Option<&HeaderValue>) -> Result<Option<String>, StatusCode> {
+    let Some(value) = value else {
+        return Err(StatusCode::BAD_REQUEST);
+    };
+    let text = match value.to_str() {
+        Ok(text) => text,
+        Err(_) => return Err(StatusCode::BAD_REQUEST),
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.len() > 200 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
 fn unauthorized_response() -> ErrorResponse {
     const BODY: &str = "Unauthorized\n";
     let mut response = ErrorResponse::new(Some(BODY.to_string()));
@@ -669,7 +687,16 @@ async fn handle_connection<S>(
     let auth = state.auth.clone();
     let auth_peer = peer_label.clone();
     let auth_listener = listener_label.clone();
+    let platform_id_slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let platform_slot_for_callback = platform_id_slot.clone();
     let callback = move |request: &Request, response: Response| -> Result<Response, ErrorResponse> {
+        match parse_platform_id(request.headers().get(PLATFORM_ID_HEADER)) {
+            Ok(value) => *platform_slot_for_callback.lock().unwrap_or_else(|e| e.into_inner()) = value,
+            Err(status) => {
+                warn!(listener = %auth_listener, peer = %auth_peer, header = PLATFORM_ID_HEADER, "WebSocket upgrade rejected: platform id missing or invalid");
+                return Err(ErrorResponse::with_status(status, response));
+            }
+        }
         let authorized = request
             .headers()
             .get(header::AUTHORIZATION)
@@ -705,8 +732,8 @@ async fn handle_connection<S>(
         client_id,
         ClientInfo {
             sender,
+            platform_id: platform_id_slot.lock().unwrap_or_else(|e| e.into_inner()).clone(),
             subscriptions: HashMap::new(),
-            platform_id: platform_id.clone(),
         },
     );
     let _guard = ClientGuard {
