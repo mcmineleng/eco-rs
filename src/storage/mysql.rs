@@ -24,6 +24,12 @@ use crate::models::{
 use crate::storage::RemoveWalletOutcome;
 use crate::storage::wallet_sql::impl_wallet_sql_mysql;
 
+// 供 `wallet_sql` 共用宏调用（宏在独立模块展开，需要一个 crate 内可见的错误转换入口）。
+#[doc(hidden)]
+pub(crate) fn map_db(err: sqlx::Error) -> StorageError {
+    StorageError::Backend(err.to_string())
+}
+
 const SCHEMA: &[&str] = &[
     r#"CREATE TABLE IF NOT EXISTS currencies (
   id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci PRIMARY KEY,

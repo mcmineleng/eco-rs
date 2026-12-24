@@ -2,6 +2,7 @@ pub mod auth;
 pub mod bus;
 pub mod bind;
 pub mod config;
+pub mod error_code;
 pub mod i18n;
 pub mod models;
 pub mod rpc;

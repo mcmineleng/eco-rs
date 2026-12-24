@@ -14,11 +14,16 @@ use crate::models::{
     TxType, WalletJoinRequest, WalletMembership, WalletSummary,
 };
 use crate::storage::wallet_sql::impl_wallet_sql_sqlite;
-use crate::storage::{RemoveWalletOutcome, StorageError};
 use crate::storage::{
     checked_add, checked_sub, validate_non_negative_amount, validate_positive_amount,
-    validate_transfer_parties, Storage, StorageError,
+    validate_transfer_parties, RemoveWalletOutcome, Storage, StorageError,
 };
+
+// 供 `wallet_sql` 共用宏调用：`db` 是本模块私有 fn，宏在其它模块展开，需要一个可见入口。
+#[doc(hidden)]
+pub(crate) fn map_db(err: sqlx::Error) -> StorageError {
+    db(err)
+}
 
 const SELECT_CURRENCY: &str =
     "SELECT id, display_names, description, symbol, decimals, created_at, total_supply FROM currencies";

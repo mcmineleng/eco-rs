@@ -7,15 +7,16 @@ use serde_json::{json, Map, Value};
 use crate::models::{
     now, Currency, CurrencyUpdate, Event, WalletJoinRequest, WalletMembership,
 };
+use crate::bind_storage::generate_join_code;
 use crate::server::{AppState, Broadcast, ClientInfo};
 use crate::storage::StorageError;
 
 // Protocol version + application error codes.
 // 错误码统一定义在 `crate::error_code`（`a.b.c` 字符串），此处再导出以兼容既有引用。
 pub use crate::error_code::{
-    WALLET_NOT_A_HOLDER,
     AUTH_FAILED, CURRENCY_NOT_FOUND, INSUFFICIENT_BALANCE, INVALID_PARAMS, INVALID_REQUEST,
-    METHOD_NOT_FOUND, PARSE_ERROR, STORAGE_ERROR,
+    JOIN_CODE_NOT_FOUND, METHOD_NOT_FOUND, PARSE_ERROR, STORAGE_ERROR, WALLET_EXISTS,
+    WALLET_LAST_HOLDER, WALLET_NOT_FOUND, WALLET_NOT_A_HOLDER,
 };
 /// 钱包/账户不存在。
 pub const ACCOUNT_NOT_FOUND: &str = WALLET_NOT_FOUND;
@@ -29,7 +30,7 @@ pub const EVENT_WALLET_REMOVED: &str = "wallet.removed";
 const JOIN_CHARSET_ALNUM: &str = "ABCDEFGHJKMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
 const JOIN_CHARSET_NUM: &str = "0123456789";
 const JOIN_CHARSET_HEX: &str = "0123456789abcdef";
-const KNOWN_EVENTS: [&str; 4] = [
+pub(crate) const KNOWN_EVENTS: [&str; 4] = [
     EVENT_BALANCE_CHANGED,
     EVENT_JOIN_REQUESTED,
     EVENT_JOIN_RESULT,

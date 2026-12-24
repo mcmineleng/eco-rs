@@ -15,7 +15,7 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::models::KNOWN_EVENTS;
+use crate::rpc::KNOWN_EVENTS;
 
 pub const PLATFORM_ID_HEADER: &str = "X-Platform-Id";
 pub const API_VERSION: &str = "1.0";

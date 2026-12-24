@@ -2,20 +2,23 @@
 // 由 sqlite.rs / mysql.rs 通过宏实例化；$t 为存储结构体类型，$q 为 sqlx 数据库类型。
 // SQLite 与 MySQL 都使用 `?` 占位符，因此无须按后端改写占位符。
 
-pub(crate) macro_rules! impl_wallet_sql_sqlite {
+macro_rules! impl_wallet_sql_sqlite {
     () => {
         impl_wallet_sql!(SqliteStorage, sqlx::Sqlite);
     };
 }
 
-pub(crate) macro_rules! impl_wallet_sql_mysql {
+macro_rules! impl_wallet_sql_mysql {
     ($t:ty) => {
         impl_wallet_sql!($t, sqlx::MySql);
     };
 }
 
 // ── 钱包 / 加入请求：SQL 后端（SQLite / MySQL）共用实现 ──────────
-pub(crate) macro_rules! impl_wallet_sql {
+pub(crate) use impl_wallet_sql_mysql;
+pub(crate) use impl_wallet_sql_sqlite;
+
+macro_rules! impl_wallet_sql {
     ($t:ty, $q:ty) => {
         impl $t {
             async fn create_wallet(
@@ -24,8 +27,8 @@ pub(crate) macro_rules! impl_wallet_sql {
                 platform_uid: &str,
                 is_default: bool,
             ) -> Result<WalletMembership, StorageError> {
-                let mut conn = self.pool.acquire().await.map_err(db)?;
-                let mut tx = conn.begin().await.map_err(db)?;
+                let mut conn = self.pool.acquire().await.map_err(map_db)?;
+                let mut tx = conn.begin().await.map_err(map_db)?;
                 let wid_owned: String;
                 let wid = match wallet_id {
                     Some(v) if !v.trim().is_empty() => v.trim(),
@@ -38,7 +41,7 @@ pub(crate) macro_rules! impl_wallet_sql {
                         .bind(candidate)
                         .fetch_one(&mut *tx)
                         .await
-                        .map_err(db)?;
+                        .map_err(map_db)?;
                         if cnt == 0 {
                             break candidate;
                         }
@@ -51,7 +54,7 @@ pub(crate) macro_rules! impl_wallet_sql {
                 .bind(platform_uid)
                 .fetch_one(&mut *tx)
                 .await
-                .map_err(db)?;
+                .map_err(map_db)?;
                 if exists > 0 {
                     return Err(StorageError::WalletExists(wid.to_string()));
                 }
@@ -61,7 +64,7 @@ pub(crate) macro_rules! impl_wallet_sql {
                 .bind(platform_uid)
                 .fetch_one(&mut *tx)
                 .await
-                .map_err(db)?;
+                .map_err(map_db)?;
                 let make_default = is_default || any == 0;
                 if make_default {
                     sqlx::query(
@@ -70,7 +73,7 @@ pub(crate) macro_rules! impl_wallet_sql {
                     .bind(platform_uid)
                     .execute(&mut *tx)
                     .await
-                    .map_err(db)?;
+                    .map_err(map_db)?;
                 }
                 let created_at = crate::models::now_ts();
                 sqlx::query(
@@ -82,8 +85,8 @@ pub(crate) macro_rules! impl_wallet_sql {
                 .bind(created_at)
                 .execute(&mut *tx)
                 .await
-                .map_err(db)?;
-                tx.commit().await.map_err(db)?;
+                .map_err(map_db)?;
+                tx.commit().await.map_err(map_db)?;
                 Ok(WalletMembership {
                     wallet_id: wid.to_string(),
                     platform_uid: platform_uid.to_string(),
@@ -102,16 +105,16 @@ pub(crate) macro_rules! impl_wallet_sql {
                 .bind(platform_uid)
                 .fetch_all(&self.pool)
                 .await
-                .map_err(db)?;
+                .map_err(map_db)?;
                 Ok(rows
                     .into_iter()
                     .map(|r: <$q as sqlx::Database>::Row| WalletSummary {
-                        wallet_id: r.try_get("wallet_id").map_err(db).unwrap_or_default(),
+                        wallet_id: r.try_get("wallet_id").map_err(map_db).unwrap_or_default(),
                         is_default: r
                             .try_get::<i64, _>("is_default")
                             .map(|v| v != 0)
                             .unwrap_or(false),
-                        created_at: r.try_get("created_at").map_err(db).unwrap_or(0),
+                        created_at: r.try_get("created_at").map_err(map_db).unwrap_or(0),
                     })
                     .collect())
             }
@@ -126,7 +129,7 @@ pub(crate) macro_rules! impl_wallet_sql {
                 .bind(platform_uid)
                 .fetch_optional(&self.pool)
                 .await
-                .map_err(db)?;
+                .map_err(map_db)?;
                 Ok(v)
             }
 
@@ -135,8 +138,8 @@ pub(crate) macro_rules! impl_wallet_sql {
                 platform_uid: &str,
                 wallet_id: &str,
             ) -> Result<(), StorageError> {
-                let mut conn = self.pool.acquire().await.map_err(db)?;
-                let mut tx = conn.begin().await.map_err(db)?;
+                let mut conn = self.pool.acquire().await.map_err(map_db)?;
+                let mut tx = conn.begin().await.map_err(map_db)?;
                 let cnt: i64 = sqlx::query_scalar(
                     "SELECT COUNT(*) FROM wallet_memberships WHERE wallet_id = ? AND platform_uid = ?",
                 )
@@ -144,7 +147,7 @@ pub(crate) macro_rules! impl_wallet_sql {
                 .bind(platform_uid)
                 .fetch_one(&mut *tx)
                 .await
-                .map_err(db)?;
+                .map_err(map_db)?;
                 if cnt == 0 {
                     return Err(StorageError::NotWalletHolder {
                         puid: platform_uid.into(),
@@ -155,7 +158,7 @@ pub(crate) macro_rules! impl_wallet_sql {
                     .bind(platform_uid)
                     .execute(&mut *tx)
                     .await
-                    .map_err(db)?;
+                    .map_err(map_db)?;
                 sqlx::query(
                     "UPDATE wallet_memberships SET is_default = 1 WHERE wallet_id = ? AND platform_uid = ?",
                 )
@@ -163,8 +166,8 @@ pub(crate) macro_rules! impl_wallet_sql {
                 .bind(platform_uid)
                 .execute(&mut *tx)
                 .await
-                .map_err(db)?;
-                tx.commit().await.map_err(db)?;
+                .map_err(map_db)?;
+                tx.commit().await.map_err(map_db)?;
                 Ok(())
             }
 
@@ -199,7 +202,7 @@ pub(crate) macro_rules! impl_wallet_sql {
                 .bind(platform_uid)
                 .fetch_one(&self.pool)
                 .await
-                .map_err(db)?;
+                .map_err(map_db)?;
                 Ok(cnt > 0)
             }
 
@@ -214,7 +217,7 @@ pub(crate) macro_rules! impl_wallet_sql {
                 .bind(wallet_id)
                 .fetch_one(&self.pool)
                 .await
-                .map_err(db)?;
+                .map_err(map_db)?;
                 if cnt <= 1 {
                     return Err(StorageError::LastWalletHolder(wallet_id.to_string()));
                 }
@@ -225,7 +228,7 @@ pub(crate) macro_rules! impl_wallet_sql {
                 .bind(platform_uid)
                 .execute(&self.pool)
                 .await
-                .map_err(db)?
+                .map_err(map_db)?
                 .rows_affected();
                 if d == 0 {
                     return Err(StorageError::NotWalletHolder {
@@ -240,7 +243,7 @@ pub(crate) macro_rules! impl_wallet_sql {
                 .bind(wallet_id)
                 .fetch_one(&self.pool)
                 .await
-                .map_err(db)?;
+                .map_err(map_db)?;
                 if def == 0 {
                     let uid: Option<String> = sqlx::query_scalar(
                         "SELECT platform_uid FROM wallet_memberships WHERE wallet_id = ? ORDER BY created_at ASC LIMIT 1",
@@ -248,7 +251,7 @@ pub(crate) macro_rules! impl_wallet_sql {
                     .bind(wallet_id)
                     .fetch_optional(&self.pool)
                     .await
-                    .map_err(db)?;
+                    .map_err(map_db)?;
                     if let Some(u) = uid {
                         sqlx::query(
                             "UPDATE wallet_memberships SET is_default = 1 WHERE wallet_id = ? AND platform_uid = ?",
@@ -257,7 +260,7 @@ pub(crate) macro_rules! impl_wallet_sql {
                         .bind(&u)
                         .execute(&self.pool)
                         .await
-                        .map_err(db)?;
+                        .map_err(map_db)?;
                     }
                 }
                 Ok(RemoveWalletOutcome {
@@ -272,7 +275,7 @@ pub(crate) macro_rules! impl_wallet_sql {
                 .bind(wallet_id)
                 .fetch_all(&self.pool)
                 .await
-                .map_err(db)?;
+                .map_err(map_db)?;
                 Ok(rows)
             }
 
@@ -297,7 +300,7 @@ pub(crate) macro_rules! impl_wallet_sql {
                     .bind(data)
                     .execute(&self.pool)
                     .await
-                    .map_err(db)?;
+                    .map_err(map_db)?;
                 Ok(())
             }
 
@@ -311,7 +314,7 @@ pub(crate) macro_rules! impl_wallet_sql {
                 .bind(code)
                 .fetch_optional(&self.pool)
                 .await
-                .map_err(db)?;
+                .map_err(map_db)?;
                 Ok(row
                     .map(|r: <$q as sqlx::Database>::Row| row_to_join_request::<$q>(&r).unwrap_or(None))
                     .flatten())
@@ -327,15 +330,15 @@ pub(crate) macro_rules! impl_wallet_sql {
                 nickname: Option<String>,
                 data: Option<Value>,
             ) -> Result<WalletJoinRequest, StorageError> {
-                let mut conn = self.pool.acquire().await.map_err(db)?;
-                let mut tx = conn.begin().await.map_err(db)?;
+                let mut conn = self.pool.acquire().await.map_err(map_db)?;
+                let mut tx = conn.begin().await.map_err(map_db)?;
                 let row = sqlx::query(
                     "SELECT code, platform_uid, created_at, expires_at, claimed, responder_puid, responder_platform_id, wallet_id, username, nickname, data FROM wallet_join_requests WHERE code = ?",
                 )
                 .bind(code)
                 .fetch_optional(&mut *tx)
                 .await
-                .map_err(db)?
+                .map_err(map_db)?
                 .ok_or_else(|| StorageError::InvalidOperation(format!("join code not found: {code}")))?;
                 let req = row_to_join_request::<$q>(&row)?
                     .ok_or_else(|| StorageError::InvalidOperation("bad join row".into()))?;
@@ -360,8 +363,8 @@ pub(crate) macro_rules! impl_wallet_sql {
                 .bind(code)
                 .execute(&mut *tx)
                 .await
-                .map_err(db)?;
-                tx.commit().await.map_err(db)?;
+                .map_err(map_db)?;
+                tx.commit().await.map_err(map_db)?;
                 Ok(WalletJoinRequest {
                     claimed: true,
                     responder_puid: Some(rpuid.into()),
@@ -382,7 +385,7 @@ pub(crate) macro_rules! impl_wallet_sql {
                     .bind(now_ts)
                     .execute(&self.pool)
                     .await
-                    .map_err(db)?
+                    .map_err(map_db)?
                     .rows_affected();
                 Ok(d)
             }
@@ -395,11 +398,11 @@ pub(crate) fn row_to_join_request<R: sqlx::Row>(
 ) -> Result<Option<WalletJoinRequest>, StorageError> {
     let data: Option<String> = r.try_get("data").ok().flatten();
     Ok(Some(WalletJoinRequest {
-        code: r.try_get("code").map_err(db)?,
-        platform_uid: r.try_get("platform_uid").map_err(db)?,
-        created_at: r.try_get("created_at").map_err(db)?,
-        expires_at: r.try_get("expires_at").map_err(db)?,
-        claimed: r.try_get::<i64, _>("claimed").map(|v| v != 0).map_err(db)?,
+        code: r.try_get("code").map_err(map_db)?,
+        platform_uid: r.try_get("platform_uid").map_err(map_db)?,
+        created_at: r.try_get("created_at").map_err(map_db)?,
+        expires_at: r.try_get("expires_at").map_err(map_db)?,
+        claimed: r.try_get::<i64, _>("claimed").map(|v| v != 0).map_err(map_db)?,
         responder_puid: r.try_get("responder_puid").ok().flatten(),
         responder_platform_id: r.try_get("responder_platform_id").ok().flatten(),
         wallet_id: r.try_get("wallet_id").ok().flatten(),
