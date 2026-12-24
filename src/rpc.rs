@@ -420,6 +420,7 @@ fn to_value<T: serde::Serialize>(value: &T) -> Result<Value, RpcError> {
         .map_err(|err| RpcError::new(STORAGE_ERROR, format!("serialization error: {err}")))
 }
 
+#[derive(Debug, Deserialize)]
 struct CurrencyCreateParams {
     id: String,
     #[serde(default)]
@@ -432,6 +433,7 @@ struct CurrencyCreateParams {
     decimals: u8,
 }
 
+#[derive(Debug, Deserialize)]
 struct CurrencyUpdateParams {
     id: String,
     #[serde(default)]
@@ -446,6 +448,7 @@ struct CurrencyUpdateParams {
     decimals: Option<u8>,
 }
 
+#[derive(Debug, Deserialize)]
 struct CurrencyIdParams {
     id: String,
 }
@@ -453,6 +456,7 @@ struct CurrencyIdParams {
 #[derive(Debug, Default, Deserialize)]
 struct EmptyParams {}
 
+#[derive(Debug, Deserialize)]
 struct TransferParams {
     from: String,
     to: String,
@@ -463,6 +467,7 @@ struct TransferParams {
     memo: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
 struct MintParams {
     to: String,
     amount: i64,
@@ -472,6 +477,7 @@ struct MintParams {
     memo: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
 struct BurnParams {
     from: String,
     amount: i64,
@@ -481,6 +487,7 @@ struct BurnParams {
     memo: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
 struct TransactionListParams {
     uid: String,
     #[serde(default)]
@@ -490,8 +497,6 @@ struct TransactionListParams {
     #[serde(default)]
     cursor: Option<String>,
 }
-
-#[derive(Debug, Deserialize)]
 
 /// 钱包 ID 规范化：去空白并做基本合法性校验，返回原值（钱包 ID 即主键，无需映射）。
 fn require_wallet(raw: &str) -> Result<&str, RpcError> {

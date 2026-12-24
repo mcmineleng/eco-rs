@@ -706,6 +706,7 @@ async fn handle_connection<S>(
         ClientInfo {
             sender,
             subscriptions: HashMap::new(),
+            platform_id: platform_id.clone(),
         },
     );
     let _guard = ClientGuard {
