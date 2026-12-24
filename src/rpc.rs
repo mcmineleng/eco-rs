@@ -4,26 +4,37 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
-use crate::models::{now, Currency, CurrencyUpdate, Event};
-use crate::server::{AppState, Broadcast};
+use crate::models::{
+    now, Currency, CurrencyUpdate, Event, WalletJoinRequest, WalletMembership,
+};
+use crate::server::{AppState, Broadcast, ClientInfo};
 use crate::storage::StorageError;
 
 // Protocol version + application error codes.
-pub const PARSE_ERROR: i32 = -32700;
-pub const INVALID_REQUEST: i32 = -32600;
-pub const METHOD_NOT_FOUND: i32 = -32601;
-pub const INVALID_PARAMS: i32 = -32602;
-pub const AUTH_FAILED: i32 = -32001;
-pub const CURRENCY_NOT_FOUND: i32 = -32002;
-pub const ACCOUNT_NOT_FOUND: i32 = -32003;
-pub const INSUFFICIENT_BALANCE: i32 = -32004;
-pub const STORAGE_ERROR: i32 = -32005;
-pub const BIND_CODE_INVALID: i32 = -32006;
+pub // 错误码统一定义在 `crate::error_code`（`a.b.c` 字符串），此处再导出以兼容既有引用。
+pub use crate::error_code::{
+    WALLET_NOT_A_HOLDER,
+    AUTH_FAILED, CURRENCY_NOT_FOUND, INSUFFICIENT_BALANCE, INVALID_PARAMS, INVALID_REQUEST,
+    METHOD_NOT_FOUND, PARSE_ERROR, STORAGE_ERROR,
+};
+/// 钱包/账户不存在。
+pub const ACCOUNT_NOT_FOUND: &str = WALLET_NOT_FOUND;
+/// 加入码无效（兼容别名）。
+pub const BIND_CODE_INVALID: &str = JOIN_CODE_NOT_FOUND;
 
 pub const EVENT_BALANCE_CHANGED: &str = "balance_changed";
 pub const EVENT_JOIN_REQUESTED: &str = "wallet.join_requested";
 pub const EVENT_JOIN_RESULT: &str = "wallet.add_result";
-const KNOWN_EVENTS: [&str; 3] = [EVENT_BALANCE_CHANGED, EVENT_JOIN_REQUESTED, EVENT_JOIN_RESULT];
+pub const EVENT_WALLET_REMOVED: &str = "wallet.removed";
+const JOIN_CHARSET_ALNUM: &str = "ABCDEFGHJKMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+const JOIN_CHARSET_NUM: &str = "0123456789";
+const JOIN_CHARSET_HEX: &str = "0123456789abcdef";
+const KNOWN_EVENTS: [&str; 4] = [
+    EVENT_BALANCE_CHANGED,
+    EVENT_JOIN_REQUESTED,
+    EVENT_JOIN_RESULT,
+    EVENT_WALLET_REMOVED,
+];
 
 const DEFAULT_TX_LIMIT: i64 = 20;
 const MAX_TX_LIMIT: i64 = 200;
@@ -38,13 +49,13 @@ const MAX_DESCRIPTION_KEY_LEN: usize = 64;
 
 #[derive(Debug)]
 pub struct RpcError {
-    pub code: i32,
+    pub code: &'static str,
     pub message: String,
     pub data: Option<Value>,
 }
 
 impl RpcError {
-    pub fn new(code: i32, message: impl Into<String>) -> Self {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
@@ -85,6 +96,19 @@ impl From<StorageError> for RpcError {
                 "available": available,
                 "required": required,
             })),
+            StorageError::WalletNotFound(msg) => {
+                RpcError::new(WALLET_NOT_FOUND, format!("wallet not found: {msg}"))
+            }
+            StorageError::WalletExists(msg) => {
+                RpcError::new(WALLET_EXISTS, format!("wallet already exists: {msg}"))
+            }
+            StorageError::NotWalletHolder { puid, wallet_id } => RpcError::new(
+                WALLET_NOT_A_HOLDER,
+                format!("{puid} does not hold {wallet_id}"),
+            ),
+            StorageError::LastWalletHolder(wid) => {
+                RpcError::new(WALLET_LAST_HOLDER, format!("cannot remove the last holder of {wid}"))
+            }
             StorageError::CurrencyExists(id) => {
                 RpcError::new(STORAGE_ERROR, format!("currency already exists: {id}"))
             }
@@ -201,7 +225,7 @@ pub async fn handle_text(state: &AppState, client_id: u64, text: &str) -> RpcOut
         }
     };
 
-    match dispatch(state, client_id, &action, data).await {
+    match dispatch(state, client_id, &action, data, client).await {
         Ok((result, broadcasts)) => {
             if is_notification {
                 RpcOutcome::notification(broadcasts)
@@ -498,6 +522,90 @@ struct TransactionListParams {
     cursor: Option<String>,
 }
 
+// ── 钱包相关参数 ────────────────────────────────────
+#[derive(Debug, Default, Deserialize)]
+struct WalletCreateParams {
+    /// 显式指定钱包 ID；不传则服务端生成。
+    #[serde(default)]
+    wallet_id: Option<String>,
+    /// 以哪个 platform_uid 的身份创建。
+    platform_uid: Option<String>,
+    /// 显式以其它平台身份操作。
+    #[serde(default)]
+    platform_id: Option<String>,
+    /// 是否置为默认钱包。
+    #[serde(default)]
+    is_default: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct WalletListParams {
+    #[serde(default)]
+    platform_uid: Option<String>,
+    #[serde(default)]
+    platform_id: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct WalletRefParams {
+    #[serde(default)]
+    wallet_id: Option<String>,
+    #[serde(default)]
+    platform_uid: Option<String>,
+    #[serde(default)]
+    platform_id: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct WalletAddParams {
+    platform_uid: String,
+    #[serde(default)]
+    platform_id: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct WalletRespondParams {
+    code: String,
+    wallet_id: String,
+    #[serde(default)]
+    platform_uid: Option<String>,
+    #[serde(default)]
+    platform_id: Option<String>,
+    #[serde(default)]
+    username: Option<String>,
+    #[serde(default)]
+    nickname: Option<String>,
+    #[serde(default)]
+    data: Option<Value>,
+}
+
+/// 解析操作身份：(platform_id, platform_uid)。
+/// `platform_id` 显式传入时视为以他人客户端身份操作；不传则用连接自身。
+fn resolve_actor(
+    client: &ClientInfo,
+    explicit_pid: Option<String>,
+    explicit_puid: Option<String>,
+) -> Result<(Option<String>, String), RpcError> {
+    let pid = explicit_pid
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .or_else(|| client.platform_id.clone());
+    let puid = explicit_puid
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| invalid_params("platform_uid is required"))?;
+    require_non_empty("platform_uid", &puid)?;
+    Ok((pid, puid))
+}
+
+fn public_wallet(m: &WalletMembership) -> Value {
+    json!({
+        "wallet_id": m.wallet_id,
+        "is_default": m.is_default,
+        "created_at": m.created_at,
+    })
+}
+
 /// 钱包 ID 规范化：去空白并做基本合法性校验，返回原值（钱包 ID 即主键，无需映射）。
 fn require_wallet(raw: &str) -> Result<&str, RpcError> {
     let trimmed = raw.trim();
@@ -510,8 +618,139 @@ async fn dispatch(
     _client_id: u64,
     method: &str,
     params: Map<String, Value>,
+    client: &ClientInfo,
 ) -> Result<(Value, Vec<Broadcast>), RpcError> {
     match method {
+        "wallet.create" => {
+            let p: WalletCreateParams = parse_params(params)?;
+            let (pid, puid) = resolve_actor(client, p.platform_id, p.platform_uid)?;
+            let wid = p.wallet_id.as_deref().map(|v| v.trim()).filter(|v| !v.is_empty());
+            if let Some(w) = wid {
+                require_non_empty("wallet_id", w)?;
+            }
+            let membership = state
+                .storage
+                .create_wallet(wid, &puid, p.is_default.unwrap_or(false))
+                .await?;
+            let mut result = public_wallet(&membership);
+            if let Some(obj) = result.as_object_mut() {
+                obj.insert("platform_uid".into(), json!(puid));
+                if let Some(v) = pid { obj.insert("platform_id".into(), json!(v)); }
+            }
+            Ok((result, Vec::new()))
+        }
+        "wallet.list" => {
+            let p: WalletListParams = parse_params(params)?;
+            let (_pid, puid) = resolve_actor(client, p.platform_id, p.platform_uid)?;
+            let wallets = state.storage.list_wallets(&puid).await?;
+            let default_wallet_id = state.storage.get_default_wallet(&puid).await?;
+            Ok((
+                json!({
+                    "wallets": wallets,
+                    "default_wallet_id": default_wallet_id,
+                    "platform_uid": puid,
+                }),
+                Vec::new(),
+            ))
+        }
+        "wallet.default" => {
+            let p: WalletRefParams = parse_params(params)?;
+            let (_pid, puid) = resolve_actor(client, p.platform_id, p.platform_uid)?;
+            match p.wallet_id.as_deref().map(|v| v.trim()).filter(|v| !v.is_empty()) {
+                Some(wid) => {
+                    state.storage.set_default_wallet(&puid, wid).await?;
+                    Ok((json!({"wallet_id": wid, "is_default": true, "platform_uid": puid}), Vec::new()))
+                }
+                None => {
+                    let wid = state.storage.get_default_wallet(&puid).await?;
+                    Ok((json!({"wallet_id": wid, "platform_uid": puid}), Vec::new()))
+                }
+            }
+        }
+        "wallet.remove" => {
+            let p: WalletRefParams = parse_params(params)?;
+            let (_pid, puid) = resolve_actor(client, p.platform_id, p.platform_uid)?;
+            let wid = state.storage.resolve_wallet(&puid, p.wallet_id.as_deref()).await?;
+            let outcome = state.storage.remove_wallet(&puid, &wid).await?;
+            let mut broadcasts = Vec::new();
+            if !outcome.has_other_holders {
+                broadcasts.push(Broadcast {
+                    uid: wid.clone(),
+                    method: EVENT_WALLET_REMOVED.into(),
+                    params: json!({"wallet_id": wid, "platform_uid": puid}),
+                });
+            }
+            Ok((json!({"ok": true, "wallet_id": wid, "removed": true}), broadcasts))
+        }
+        "wallet.add" => {
+            let p: WalletAddParams = parse_params(params)?;
+            let (pid, puid) = resolve_actor(client, p.platform_id, Some(p.platform_uid))?;
+            let cfg = state.config.join.clone();
+            let code = generate_join_code(&cfg.code_charset, cfg.code_length);
+            let now_ts = now();
+            let req = WalletJoinRequest {
+                code: code.clone(),
+                platform_uid: puid.clone(),
+                created_at: now_ts,
+                expires_at: now_ts + cfg.code_ttl as i64,
+                claimed: false,
+                responder_puid: None,
+                responder_platform_id: None,
+                wallet_id: None,
+                username: None,
+                nickname: None,
+                data: None,
+            };
+            state.storage.save_join_request(req.clone()).await?;
+            let evt = json!({
+                "code": code,
+                "platform_uid": puid,
+                "platform_id": pid,
+                "expires_at": req.expires_at,
+            });
+            Ok((
+                json!({"code": code, "expires_at": req.expires_at, "platform_uid": req.platform_uid}),
+                vec![Broadcast { uid: code.clone(), method: EVENT_JOIN_REQUESTED.into(), params: evt }],
+            ))
+        }
+        "wallet.respond" => {
+            let p: WalletRespondParams = parse_params(params)?;
+            let (pid, puid) = resolve_actor(client, p.platform_id, p.platform_uid)?;
+            let wid = require_wallet(&p.wallet_id)?.to_string();
+            if !state.storage.holds_wallet(&puid, &wid).await? {
+                return Err(RpcError::new(WALLET_NOT_A_HOLDER, format!("{puid} does not hold {wid}")));
+            }
+            let claimed = state
+                .storage
+                .claim_join_request(
+                    p.code.trim(),
+                    &puid,
+                    pid.as_deref().unwrap_or(""),
+                    &wid,
+                    p.username.clone(),
+                    p.nickname.clone(),
+                    p.data.clone(),
+                )
+                .await?;
+            // 通知欲添加端：添加成功 + 对方身份 + 附加数据
+            let result_evt = json!({
+                "code": claimed.code,
+                "wallet_id": wid,
+                "platform_id": claimed.responder_platform_id,
+                "platform_uid": puid,
+                "username": claimed.username,
+                "nickname": claimed.nickname,
+                "data": claimed.data,
+            });
+            Ok((
+                json!({"ok": true, "code": claimed.code, "wallet_id": wid}),
+                vec![Broadcast {
+                    uid: claimed.code.clone(),
+                    method: EVENT_JOIN_RESULT.into(),
+                    params: result_evt,
+                }],
+            ))
+        }
         "currency.create" => {
             let p: CurrencyCreateParams = parse_params(params)?;
             validate_currency_id("id", &p.id)?;

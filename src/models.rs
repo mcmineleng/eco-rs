@@ -172,4 +172,54 @@ pub struct BindEntry {
     pub uid: String,
     pub expires_at: i64,
     pub consumed: bool,
+}\n
+// ── 钱包模型 ────────────────────────────────────────────
+/// 钱包持有关系的一行：某个 `platform_uid` 持有某个 `wallet_id`。
+/// 同一个 `wallet_id` 可以被多个 `platform_uid` 持有；同一个 `platform_uid`
+/// 也可以持有多个钱包。是否默认钱包记在 `is_default` 上。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WalletMembership {
+    pub wallet_id: String,
+    pub platform_uid: String,
+    #[serde(default)]
+    pub is_default: bool,
+    pub created_at: i64,
+}
+
+/// 加入请求：欲添加端只提供自己的 `platform_uid`，由服务端生成 8 位码，
+/// 任意已连接客户端可携 `platform_uid` + `wallet_id` + 附加数据应答。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WalletJoinRequest {
+    pub code: String,
+    pub platform_uid: String,
+    pub created_at: i64,
+    pub expires_at: i64,
+    #[serde(default)]
+    pub claimed: bool,
+    /// 应答方平台 UID（应答写入后填充）。
+    #[serde(default)]
+    pub responder_puid: Option<String>,
+    /// 应答方所在平台 ID。
+    #[serde(default)]
+    pub responder_platform_id: Option<String>,
+    /// 应答方给出的钱包 ID。
+    #[serde(default)]
+    pub wallet_id: Option<String>,
+    /// 标准附加字段。
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub nickname: Option<String>,
+    /// 自定义附加数据，任意 JSON（数组 / 字符串 / 数字 / 对象均可）。
+    #[serde(default)]
+    pub data: Option<Value>,
+}
+
+/// 钱包列表项。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WalletSummary {
+    pub wallet_id: String,
+    #[serde(default)]
+    pub is_default: bool,
+    pub created_at: i64,
 }

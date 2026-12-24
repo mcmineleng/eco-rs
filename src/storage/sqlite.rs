@@ -11,8 +11,9 @@ use uuid::Uuid;
 
 use crate::models::{
     now, Account, Currency, CurrencyUpdate, Event, LedgerOutcome, Transaction, TransferResult,
-    TxType,
+    TxType, WalletJoinRequest, WalletMembership, WalletSummary,
 };
+use crate::storage::{RemoveWalletOutcome, StorageError};
 use crate::storage::{
     checked_add, checked_sub, validate_non_negative_amount, validate_positive_amount,
     validate_transfer_parties, Storage, StorageError,
@@ -102,6 +103,31 @@ impl SqliteStorage {
             )
             "#,
             "CREATE INDEX IF NOT EXISTS idx_accounts_currency ON accounts(currency)",
+            r#"
+            CREATE TABLE IF NOT EXISTS wallet_memberships (
+                wallet_id TEXT NOT NULL,
+                platform_uid TEXT NOT NULL,
+                is_default INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY (wallet_id, platform_uid)
+            )
+            "#,
+            "CREATE INDEX IF NOT EXISTS idx_wallet_memberships_uid ON wallet_memberships(platform_uid)",
+            r#"
+            CREATE TABLE IF NOT EXISTS wallet_join_requests (
+                code TEXT PRIMARY KEY,
+                platform_uid TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                claimed INTEGER NOT NULL DEFAULT 0,
+                responder_puid TEXT,
+                responder_platform_id TEXT,
+                wallet_id TEXT,
+                username TEXT,
+                nickname TEXT,
+                data TEXT
+            )
+            "#,
             r#"
             CREATE TABLE IF NOT EXISTS transactions (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1019,6 +1045,9 @@ impl Storage for SqliteStorage {
 
         rows.iter().map(row_to_transaction).collect()
     }
+
+
+impl_wallet_sql_sqlite!();
 
     async fn push_event(&self, event: Event) -> Result<(), StorageError> {
         let mut conn = self.pool.acquire().await.map_err(db)?;

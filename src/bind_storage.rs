@@ -1,4 +1,3 @@
-++ b/src/bind_storage.rs
 //! 加入码生成辅助。
 //!
 //! 旧的 `bind.rs`（BindBus 内存态）保留未动；新流程的加入请求由 storage 层

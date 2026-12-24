@@ -5,9 +5,12 @@ use thiserror::Error;
 
 use crate::models::{
     Account, Currency, CurrencyUpdate, Event, LedgerOutcome, Transaction, TransferResult,
+    WalletJoinRequest, WalletMembership, WalletSummary,
 };
 
 pub mod json;
+#[cfg(feature = "mysql")]
+pub mod mysql;
 pub mod sqlite;
 
 #[derive(Debug, Error)]
@@ -35,6 +38,14 @@ pub enum StorageError {
     Backend(String),
     #[error("storage configuration error: {0}")]
     Config(String),
+    #[error("wallet not found: {0}")]
+    WalletNotFound(String),
+    #[error("wallet already exists: {0}")]
+    WalletExists(String),
+    #[error("platform uid {puid} does not hold wallet {wallet_id}")]
+    NotWalletHolder { puid: String, wallet_id: String },
+    #[error("cannot remove the last holder of wallet {0}")]
+    LastWalletHolder(String),
     #[error("i/o error: {0}")]
     Io(#[from] std::io::Error),
     #[error("serialization error: {0}")]
@@ -117,12 +128,73 @@ pub trait Storage: Send + Sync {
         cursor: Option<&str>,
     ) -> Result<Vec<Transaction>, StorageError>;
 
+    // === Wallet（钱包持有关系）===
+    async fn create_wallet(
+        &self,
+        wallet_id: Option<&str>,
+        platform_uid: &str,
+        is_default: bool,
+    ) -> Result<WalletMembership, StorageError>;
+    async fn list_wallets(&self, platform_uid: &str) -> Result<Vec<WalletSummary>, StorageError>;
+    async fn get_default_wallet(&self, platform_uid: &str) -> Result<Option<String>, StorageError>;
+    async fn set_default_wallet(
+        &self,
+        platform_uid: &str,
+        wallet_id: &str,
+    ) -> Result<(), StorageError>;
+    async fn resolve_wallet(
+        &self,
+        platform_uid: &str,
+        wallet_id: Option<&str>,
+    ) -> Result<String, StorageError> {
+        if let Some(wid) = wallet_id {
+            let wid = wid.trim();
+            if wid.is_empty() {
+                return Err(StorageError::WalletNotFound("wallet_id is empty".into()));
+            }
+            Ok(wid.to_string())
+        } else {
+            self.get_default_wallet(platform_uid).await?.ok_or_else(|| {
+                StorageError::WalletNotFound(format!("no default wallet for {platform_uid}"))
+            })
+        }
+    }
+    async fn holds_wallet(&self, platform_uid: &str, wallet_id: &str) -> Result<bool, StorageError>;
+    async fn remove_wallet(
+        &self,
+        platform_uid: &str,
+        wallet_id: &str,
+    ) -> Result<RemoveWalletOutcome, StorageError>;
+    async fn wallet_holders(&self, wallet_id: &str) -> Result<Vec<String>, StorageError>;
+
+    // === Wallet join request（加入请求）===
+    async fn save_join_request(&self, req: WalletJoinRequest) -> Result<(), StorageError>;
+    async fn get_join_request(&self, code: &str) -> Result<Option<WalletJoinRequest>, StorageError>;
+    async fn claim_join_request(
+        &self,
+        code: &str,
+        responder_puid: &str,
+        responder_platform_id: &str,
+        wallet_id: &str,
+        username: Option<String>,
+        nickname: Option<String>,
+        data: Option<Value>,
+    ) -> Result<WalletJoinRequest, StorageError>;
+    async fn purge_expired_join_requests(&self, now_ts: i64) -> Result<u64, StorageError>;
+
     // === Event ===
     async fn push_event(&self, event: Event) -> Result<(), StorageError>;
     async fn get_events(&self, uid: &str, since: i64) -> Result<Vec<Event>, StorageError>;
 }
 
 /// Create the configured storage backend.
+/// SQL 后端钱包方法共用宏（SQLite / MySQL 占位符不同）。
+pub(crate) mod wallet_sql {
+    #![allow(clippy::all)]
+    use super::*;
+    include!("wallet_sql.rs");
+}
+
 pub async fn create_storage(
     kind: &str,
     path: &str,
@@ -130,6 +202,8 @@ pub async fn create_storage(
     match kind.trim().to_ascii_lowercase().as_str() {
         "sqlite" => Ok(Arc::new(sqlite::SqliteStorage::new(path).await?)),
         "json" => Ok(Arc::new(json::JsonStorage::new(path).await?)),
+        #[cfg(feature = "mysql")]
+        "mysql" => Ok(Box::pin(mysql::create_storage_from_config(config)).await?),
         other => Err(StorageError::Config(format!(
             "unsupported storage type {other:?}; expected \"sqlite\" or \"json\""
         ))),
@@ -178,4 +252,10 @@ pub(crate) fn checked_add(a: i64, b: i64) -> Result<i64, StorageError> {
 pub(crate) fn checked_sub(a: i64, b: i64) -> Result<i64, StorageError> {
     a.checked_sub(b)
         .ok_or_else(|| StorageError::InvalidAmount("amount causes integer underflow".to_string()))
+}\n
+/// 移除持有关系的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemoveWalletOutcome {
+    /// 移除后该钱包是否仍有其它持有者。
+    pub has_other_holders: bool,
 }

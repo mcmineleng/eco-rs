@@ -1,4 +1,3 @@
-++ b/src/error_code.rs
 //! 统一错误码定义。
 //!
 //! 错误码一律采用 `a.b.c` **字符串**点分格式，按分类细分：
@@ -38,8 +37,11 @@ pub const INVALID_AMOUNT: &str = "2.3.1";
 // ── 3 钱包 / 账本 ─────────────────────────────────────────
 pub const WALLET_NOT_FOUND: &str = "3.1.1";
 pub const WALLET_EXISTS: &str = "3.1.2";
+pub const WALLET_ID_REQUIRED: &str = "3.1.3";
+pub const DEFAULT_WALLET_NOT_SET: &str = "3.1.4";
 pub const INSUFFICIENT_BALANCE: &str = "3.2.1";
 pub const WALLET_NOT_A_HOLDER: &str = "3.3.1";
+pub const WALLET_LAST_HOLDER: &str = "3.3.2";
 
 // ── 4 交易流水 ────────────────────────────────────────────
 pub const TRANSACTION_NOT_FOUND: &str = "4.1.1";

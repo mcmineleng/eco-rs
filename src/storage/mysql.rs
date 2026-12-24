@@ -1,4 +1,3 @@
-++ b/src/storage/mysql.rs
 //! MySQL / MariaDB 存储后端。
 //!
 //! 与 SQLite 后端共用同一套 sqlx 调用方式，仅处理方言差异：
@@ -19,7 +18,10 @@ use sqlx::{MySql, Pool, Transaction};
 use super::{
     BalanceLeg, LedgerOutcome, Storage, StorageError, WalletBalance, WalletJoinRequest, WalletMembership,
 };
-use crate::models::{Amount, Currency, CurrencyUpdate, Event, JoinClaim, Transaction as Tx, TxType};
+use crate::models::{
+    Amount, Currency, CurrencyUpdate, Event, JoinClaim, Transaction as Tx, TxType, WalletSummary,
+};
+use crate::storage::RemoveWalletOutcome;
 
 const SCHEMA: &[&str] = &[
     r#"CREATE TABLE IF NOT EXISTS currencies (
@@ -38,7 +40,8 @@ const SCHEMA: &[&str] = &[
     r#"CREATE TABLE IF NOT EXISTS wallets (
   wallet_id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL,
   platform_uid VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL,
-  created_at DATETIME(6) NOT NULL,
+  is_default TINYINT(1) NOT NULL DEFAULT 0,
+  created_at BIGINT NOT NULL,
   PRIMARY KEY (wallet_id, platform_uid)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"#,
     r#"CREATE TABLE IF NOT EXISTS balances (
@@ -70,13 +73,19 @@ const SCHEMA: &[&str] = &[
     r#"CREATE TABLE IF NOT EXISTS join_requests (
   code VARCHAR(32) PRIMARY KEY,
   platform_uid VARCHAR(255) NOT NULL,
-  expires_at DATETIME(6) NOT NULL,
+  expires_at BIGINT NOT NULL,
   claimed_by_uid VARCHAR(255),
   claimed_wallet_id VARCHAR(64),
   claimed_username VARCHAR(255),
   claimed_nickname VARCHAR(255),
   claimed_data TEXT,
-  claimed_at DATETIME(6),
+  claimed_at BIGINT,
+  created_at BIGINT NOT NULL,
+  claimed TINYINT(1) NOT NULL DEFAULT 0,
+  responder_platform_id VARCHAR(255) CHARACTER SET utf8mb4 NULL,
+  username VARCHAR(255) CHARACTER SET utf8mb4 NULL,
+  nickname VARCHAR(255) CHARACTER SET utf8mb4 NULL,
+  data TEXT,
   INDEX idx_join_uid (platform_uid)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"#,
 ];
@@ -198,6 +207,8 @@ fn parse_ts(s: String) -> DateTime<Utc> {
 fn fmt_ts(t: DateTime<Utc>) -> String { t.format("%Y-%m-%d %H:%M:%S%.6f").to_string() }
 
 #[async_trait]
+crate::storage::wallet_sql::impl_wallet_sql_mysql!(MySqlStorage);
+
 impl Storage for MySqlStorage {
     async fn create_currency(&self, c: Currency) -> Result<(), StorageError> {
         let r = sqlx::query("INSERT INTO currencies(id,display_names,description,symbol,decimals,created_at,total_supply) VALUES(?,?,?,?,?,?,0)")
@@ -268,49 +279,6 @@ impl Storage for MySqlStorage {
         sqlx::query("INSERT INTO qxeco_meta(k,v) VALUES('main_currency',?) ON DUPLICATE KEY UPDATE v=VALUES(v)")
             .bind(id).execute(&self.pool).await.map_err(|e| StorageError::Backend(e.to_string()))?;
         Ok(())
-    }
-
-    async fn create_wallet(&self, wallet_id: &str) -> Result<(), StorageError> {
-        let r = sqlx::query("INSERT IGNORE INTO wallets(wallet_id,platform_uid,created_at) VALUES(?,?,?)")
-            .bind(wallet_id).bind("").bind(fmt_ts(Utc::now()))
-            .execute(&self.pool).await.map_err(|e| StorageError::Backend(e.to_string()))?;
-        if r.rows_affected() == 0 { return Err(StorageError::WalletExists(wallet_id.into())); }
-        Ok(())
-    }
-
-    async fn get_wallet(&self, wallet_id: &str) -> Result<Option<WalletMembership>, StorageError> {
-        let row: Option<(String, String, String)> = sqlx::query_as("SELECT wallet_id,platform_uid,created_at FROM wallets WHERE wallet_id=? LIMIT 1")
-            .bind(wallet_id).fetch_optional(&self.pool).await.map_err(|e| StorageError::Backend(e.to_string()))?;
-        Ok(row.filter(|(_, p, _)| !p.is_empty()).map(|(w, p, c)| WalletMembership { wallet_id: w, platform_uid: p, created_at: parse_ts(c) }))
-    }
-
-    async fn wallet_exists(&self, wallet_id: &str) -> Result<bool, StorageError> {
-        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM wallets WHERE wallet_id=?").bind(wallet_id)
-            .fetch_one(&self.pool).await.map_err(|e| StorageError::Backend(e.to_string()))?;
-        Ok(n > 0)
-    }
-
-    async fn list_wallets(&self, platform_uid: Option<&str>) -> Result<Vec<WalletMembership>, StorageError> {
-        let rows: Vec<(String, String, String)> = match platform_uid {
-            Some(p) => sqlx::query_as("SELECT wallet_id,platform_uid,created_at FROM wallets WHERE platform_uid=? ORDER BY wallet_id").bind(p)
-                .fetch_all(&self.pool).await,
-            None => sqlx::query_as("SELECT wallet_id,platform_uid,created_at FROM wallets ORDER BY wallet_id,platform_uid")
-                .fetch_all(&self.pool).await,
-        }.map_err(|e| StorageError::Backend(e.to_string()))?;
-        Ok(rows.into_iter().filter(|(_, p, _)| !p.is_empty()).map(|(w, p, c)| WalletMembership { wallet_id: w, platform_uid: p, created_at: parse_ts(c) }).collect())
-    }
-
-    async fn add_holder(&self, wallet_id: &str, platform_uid: &str) -> Result<(), StorageError> {
-        if !self.wallet_exists(wallet_id).await? { return Err(StorageError::WalletNotFound(wallet_id.into())); }
-        sqlx::query("INSERT IGNORE INTO wallets(wallet_id,platform_uid,created_at) VALUES(?,?,?)")
-            .bind(wallet_id).bind(platform_uid).bind(fmt_ts(Utc::now()))
-            .execute(&self.pool).await.map_err(|e| StorageError::Backend(e.to_string()))?;
-        Ok(())
-    }
-
-    async fn holders_of(&self, wallet_id: &str) -> Result<Vec<String>, StorageError> {
-        Ok(sqlx::query_scalar("SELECT platform_uid FROM wallets WHERE wallet_id=? AND platform_uid<>''")
-            .bind(wallet_id).fetch_all(&self.pool).await.map_err(|e| StorageError::Backend(e.to_string()))?)
     }
 
     async fn get_balance(&self, wallet_id: &str, currency: &str) -> Result<Option<WalletBalance>, StorageError> {

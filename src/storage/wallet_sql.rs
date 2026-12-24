@@ -1,0 +1,203 @@
+// 钱包持有关系 / 加入请求的 SQL 后端共用实现。
+// 由 sqlite.rs / mysql.rs 通过宏实例化；$q 为 sqlx 数据库类型，$ph 为占位符闭包。
+macro_rules! impl_wallet_sql_sqlite {
+    () => { 
+        impl_wallet_sql!(sqlx::Sqlite, |_n: usize| "?");
+    };
+}
+
+macro_rules! impl_wallet_sql_mysql {
+    () => { 
+        impl_wallet_sql!(sqlx::MySql, |n: usize| format!("?{}", n));
+    };
+}
+
+// ── 钱包 / 加入请求：SQL 后端（SQLite / MySQL）共用实现 ──────────
+macro_rules! impl_wallet_sql {
+        async fn create_wallet(
+            &self,
+            wallet_id: Option<&str>,
+            platform_uid: &str,
+            is_default: bool,
+        ) -> Result<WalletMembership, StorageError> {
+            let mut conn = self.pool.acquire().await.map_err(db)?;
+            let mut tx = conn.begin().await.map_err(db)?;
+            let wid_owned: String;
+            let wid = match wallet_id {
+                Some(v) if !v.trim().is_empty() => v.trim(),
+                _ => loop {
+                    wid_owned = format!("w_{}", uuid::Uuid::new_v4().simple());
+                    let wid = &wid_owned[..18];
+                    let cnt: i64 = sqlx::query_scalar_with_binder(
+                        &format!("SELECT COUNT(*) FROM wallet_memberships WHERE wallet_id = {}", $ph(1)),
+                    )
+                    .bind(wid)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(db)?;
+                    if cnt == 0 {
+                        break wid;
+                    }
+                },
+            };
+            let exists: i64 = sqlx::query_scalar_with_binder(&format!("SELECT COUNT(*) FROM wallet_memberships WHERE wallet_id = {} AND platform_uid = {}", $ph(1), $ph(2)))
+                .bind(wid).bind(platform_uid).fetch_one(&mut *tx).await.map_err(db)?;
+            if exists > 0 {
+                return Err(StorageError::WalletExists(wid.to_string()));
+            }
+            let any: i64 = sqlx::query_scalar_with_binder(&format!("SELECT COUNT(*) FROM wallet_memberships WHERE platform_uid = {}", $ph(1)))
+                .bind(platform_uid).fetch_one(&mut *tx).await.map_err(db)?;
+            let make_default = is_default || any == 0;
+            if make_default {
+                sqlx::query_with_binder(&format!("UPDATE wallet_memberships SET is_default = 0 WHERE platform_uid = {}", $ph(1)),)
+                    .bind(platform_uid).execute(&mut *tx).await.map_err(db)?;
+            }
+            let created_at = crate::models::now_ts();
+            sqlx::query_with_binder(&format!("INSERT INTO wallet_memberships (wallet_id, platform_uid, is_default, created_at) VALUES ({}, {}, {}, {})", $ph(1), $ph(2), $ph(3), $ph(4)))
+                .bind(wid).bind(platform_uid).bind(make_default as i64).bind(created_at)
+                .execute(&mut *tx).await.map_err(db)?;
+            tx.commit().await.map_err(db)?;
+            Ok(WalletMembership { wallet_id: wid.to_string(), platform_uid: platform_uid.to_string(), is_default: make_default, created_at })
+        }
+
+        async fn list_wallets(&self, platform_uid: &str) -> Result<Vec<WalletSummary>, StorageError> {
+            let rows = sqlx::query_with_binder(&format!("SELECT wallet_id, is_default, created_at FROM wallet_memberships WHERE platform_uid = {} ORDER BY is_default DESC, wallet_id ASC", $ph(1)))
+                .bind(platform_uid).fetch_all(&self.pool).await.map_err(db)?;
+            Ok(rows.into_iter().map(|r: <$q as sqlx::Database>::Row| WalletSummary {
+                wallet_id: r.try_get("wallet_id").map_err(db).unwrap_or_default(),
+                is_default: r.try_get::<i64,_>("is_default").map(|v| v != 0).unwrap_or(false),
+                created_at: r.try_get("created_at").map_err(db).unwrap_or(0),
+            }).collect())
+        }
+
+        async fn get_default_wallet(&self, platform_uid: &str) -> Result<Option<String>, StorageError> {
+            let v: Option<String> = sqlx::query_scalar_with_binder(&format!("SELECT wallet_id FROM wallet_memberships WHERE platform_uid = {} ORDER BY is_default DESC, created_at ASC LIMIT 1", $ph(1)))
+                .bind(platform_uid).fetch_optional(&self.pool).await.map_err(db)?;
+            Ok(v)
+        }
+
+        async fn set_default_wallet(&self, platform_uid: &str, wallet_id: &str) -> Result<(), StorageError> {
+            let mut conn = self.pool.acquire().await.map_err(db)?;
+            let mut tx = conn.begin().await.map_err(db)?;
+            let cnt: i64 = sqlx::query_scalar_with_binder(&format!("SELECT COUNT(*) FROM wallet_memberships WHERE wallet_id = {} AND platform_uid = {}", $ph(1), $ph(2)))
+                .bind(wallet_id).bind(platform_uid).fetch_one(&mut *tx).await.map_err(db)?;
+            if cnt == 0 {
+                return Err(StorageError::NotWalletHolder { puid: platform_uid.into(), wallet_id: wallet_id.into() });
+            }
+            sqlx::query_with_binder(&format!("UPDATE wallet_memberships SET is_default = 0 WHERE platform_uid = {}", $ph(1)))
+                .bind(platform_uid).execute(&mut *tx).await.map_err(db)?;
+            sqlx::query_with_binder(&format!("UPDATE wallet_memberships SET is_default = 1 WHERE wallet_id = {} AND platform_uid = {}", $ph(1), $ph(2)))
+                .bind(wallet_id).bind(platform_uid).execute(&mut *tx).await.map_err(db)?;
+            tx.commit().await.map_err(db)?;
+            Ok(())
+        }
+
+        async fn resolve_wallet(&self, platform_uid: &str, wallet_id: Option<&str>) -> Result<String, StorageError> {
+            if let Some(w) = wallet_id.map(|v| v.trim()).filter(|v| !v.is_empty()) {
+                if !self.holds_wallet(platform_uid, w).await? {
+                    return Err(StorageError::NotWalletHolder { puid: platform_uid.into(), wallet_id: w.into() });
+                }
+                return Ok(w.to_string());
+            }
+            self.get_default_wallet(platform_uid).await?
+                .ok_or_else(|| StorageError::WalletNotFound(format!("no default wallet for {platform_uid}")))
+        }
+
+        async fn holds_wallet(&self, platform_uid: &str, wallet_id: &str) -> Result<bool, StorageError> {
+            let cnt: i64 = sqlx::query_scalar_with_binder(&format!("SELECT COUNT(*) FROM wallet_memberships WHERE wallet_id = {} AND platform_uid = {}", $ph(1), $ph(2)))
+                .bind(wallet_id).bind(platform_uid).fetch_one(&self.pool).await.map_err(db)?;
+            Ok(cnt > 0)
+        }
+
+        async fn remove_wallet(&self, platform_uid: &str, wallet_id: &str) -> Result<RemoveWalletOutcome, StorageError> {
+            let cnt: i64 = sqlx::query_scalar_with_binder(&format!("SELECT COUNT(*) FROM wallet_memberships WHERE wallet_id = {}", $ph(1)))
+                .bind(wallet_id).fetch_one(&self.pool).await.map_err(db)?;
+            if cnt <= 1 {
+                return Err(StorageError::LastWalletHolder(wallet_id.to_string()));
+            }
+            let d: u64 = sqlx::query_with_binder(&format!("DELETE FROM wallet_memberships WHERE wallet_id = {} AND platform_uid = {}", $ph(1), $ph(2)))
+                .bind(wallet_id).bind(platform_uid).execute(&self.pool).await.map_err(db)?.rows_affected();
+            if d == 0 {
+                return Err(StorageError::NotWalletHolder { puid: platform_uid.into(), wallet_id: wallet_id.into() });
+            }
+            // 若被删除的是唯一默认，补一个
+            let def: i64 = sqlx::query_scalar_with_binder(&format!("SELECT COUNT(*) FROM wallet_memberships WHERE wallet_id = {} AND is_default = 1", $ph(1)))
+                .bind(wallet_id).fetch_one(&self.pool).await.map_err(db)?;
+            if def == 0 {
+                let uid: Option<String> = sqlx::query_scalar_with_binder(&format!("SELECT platform_uid FROM wallet_memberships WHERE wallet_id = {} ORDER BY created_at ASC LIMIT 1", $ph(1)))
+                    .bind(wallet_id).fetch_optional(&self.pool).await.map_err(db)?;
+                if let Some(u) = uid {
+                    sqlx::query_with_binder(&format!("UPDATE wallet_memberships SET is_default = 1 WHERE wallet_id = {} AND platform_uid = {}", $ph(1), $ph(2)))
+                        .bind(wallet_id).bind(&u).execute(&self.pool).await.map_err(db)?;
+                }
+            }
+            Ok(RemoveWalletOutcome { has_other_holders: cnt > 1 })
+        }
+
+        async fn wallet_holders(&self, wallet_id: &str) -> Result<Vec<String>, StorageError> {
+            let rows: Vec<String> = sqlx::query_scalar_with_binder(&format!("SELECT platform_uid FROM wallet_memberships WHERE wallet_id = {}", $ph(1)))
+                .bind(wallet_id).fetch_all(&self.pool).await.map_err(db)?;
+            Ok(rows)
+        }
+
+        async fn save_join_request(&self, req: WalletJoinRequest) -> Result<(), StorageError> {
+            let data = req.data.map(|v| v.to_string());
+            sqlx::query_with_binder(&format!("INSERT OR REPLACE INTO wallet_join_requests (code, platform_uid, created_at, expires_at, claimed, responder_puid, responder_platform_id, wallet_id, username, nickname, data) VALUES ({},{},{},{},{},{},{},{},{},{},{})",
+                $ph(1),$ph(2),$ph(3),$ph(4),$ph(5),$ph(6),$ph(7),$ph(8),$ph(9),$ph(10),$ph(11)))
+                .bind(req.code).bind(req.platform_uid).bind(req.created_at).bind(req.expires_at)
+                .bind(req.claimed as i64).bind(req.responder_puid).bind(req.responder_platform_id)
+                .bind(req.wallet_id).bind(req.username).bind(req.nickname).bind(data)
+                .execute(&self.pool).await.map_err(db)?;
+            Ok(())
+        }
+
+        async fn get_join_request(&self, code: &str) -> Result<Option<WalletJoinRequest>, StorageError> {
+            let row = sqlx::query_with_binder(&format!("SELECT code, platform_uid, created_at, expires_at, claimed, responder_puid, responder_platform_id, wallet_id, username, nickname, data FROM wallet_join_requests WHERE code = {}", $ph(1)))
+                .bind(code).fetch_optional(&self.pool).await.map_err(db)?;
+            Ok(row.map(|r: <$q as sqlx::Database>::Row| row_to_join_request::<$q>(&r).unwrap_or(None)).flatten())
+        }
+
+        async fn claim_join_request(
+            &self, code: &str, rpuid: &str, rpid: &str, wid: &str,
+            username: Option<String>, nickname: Option<String>, data: Option<Value>,
+        ) -> Result<WalletJoinRequest, StorageError> {
+            let mut conn = self.pool.acquire().await.map_err(db)?;
+            let mut tx = conn.begin().await.map_err(db)?;
+            let row = sqlx::query_with_binder(&format!("SELECT code, platform_uid, created_at, expires_at, claimed, responder_puid, responder_platform_id, wallet_id, username, nickname, data FROM wallet_join_requests WHERE code = {}", $ph(1)))
+                .bind(code).fetch_optional(&mut *tx).await.map_err(db)?
+                .ok_or_else(|| StorageError::InvalidOperation(format!("join code not found: {code}")))?;
+            let req = row_to_join_request::<$q>(&row)?.ok_or_else(|| StorageError::InvalidOperation("bad join row".into()))?;
+            if req.claimed { return Err(StorageError::InvalidOperation("join request already claimed".into())); }
+            if req.expires_at < crate::models::now_ts() { return Err(StorageError::InvalidOperation("join code expired".into())); }
+            let d = data.as_ref().map(|v| v.to_string());
+            sqlx::query_with_binder(&format!("UPDATE wallet_join_requests SET claimed = 1, responder_puid = {}, responder_platform_id = {}, wallet_id = {}, username = {}, nickname = {}, data = {} WHERE code = {}", $ph(1),$ph(2),$ph(3),$ph(4),$ph(5),$ph(6),$ph(7)))
+                .bind(rpuid).bind(rpid).bind(wid).bind(&username).bind(&nickname).bind(d).bind(code)
+                .execute(&mut *tx).await.map_err(db)?;
+            tx.commit().await.map_err(db)?;
+            Ok(WalletJoinRequest { claimed: true, responder_puid: Some(rpuid.into()), responder_platform_id: Some(rpid.into()), wallet_id: Some(wid.into()), username, nickname, data, ..req })
+        }
+
+        async fn purge_expired_join_requests(&self, now_ts: i64) -> Result<u64, StorageError> {
+            let d = sqlx::query_with_binder(&format!("DELETE FROM wallet_join_requests WHERE expires_at < {}", $ph(1)))
+                .bind(now_ts).execute(&self.pool).await.map_err(db)?.rows_affected();
+            Ok(d)
+        }
+    };
+}
+
+fn row_to_join_request<R: sqlx::Row>(r: &R) -> Result<Option<WalletJoinRequest>, StorageError> {
+    let data: Option<String> = r.try_get("data").ok().flatten();
+    Ok(Some(WalletJoinRequest {
+        code: r.try_get("code").map_err(db)?,
+        platform_uid: r.try_get("platform_uid").map_err(db)?,
+        created_at: r.try_get("created_at").map_err(db)?,
+        expires_at: r.try_get("expires_at").map_err(db)?,
+        claimed: r.try_get::<i64,_>("claimed").map(|v| v != 0).map_err(db)?,
+        responder_puid: r.try_get("responder_puid").ok().flatten(),
+        responder_platform_id: r.try_get("responder_platform_id").ok().flatten(),
+        wallet_id: r.try_get("wallet_id").ok().flatten(),
+        username: r.try_get("username").ok().flatten(),
+        nickname: r.try_get("nickname").ok().flatten(),
+        data: data.map(|s| serde_json::from_str(&s)).transpose()?,
+    }))
+
