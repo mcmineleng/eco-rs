@@ -21,8 +21,9 @@ pub const STORAGE_ERROR: i32 = -32005;
 pub const BIND_CODE_INVALID: i32 = -32006;
 
 pub const EVENT_BALANCE_CHANGED: &str = "balance_changed";
-pub const EVENT_BIND_CONFIRMED: &str = "bind.confirmed";
-const KNOWN_EVENTS: [&str; 2] = [EVENT_BALANCE_CHANGED, EVENT_BIND_CONFIRMED];
+pub const EVENT_JOIN_REQUESTED: &str = "wallet.join_requested";
+pub const EVENT_JOIN_RESULT: &str = "wallet.add_result";
+const KNOWN_EVENTS: [&str; 3] = [EVENT_BALANCE_CHANGED, EVENT_JOIN_REQUESTED, EVENT_JOIN_RESULT];
 
 const DEFAULT_TX_LIMIT: i64 = 20;
 const MAX_TX_LIMIT: i64 = 200;
@@ -176,14 +177,6 @@ pub async fn handle_text(state: &AppState, client_id: u64, text: &str) -> RpcOut
     let response_id = raw_id.clone().unwrap_or(Value::Null);
     let is_notification = !id_present;
 
-    let api_version_ok = object.get("api_version").and_then(Value::as_str) == Some("2.0");
-    if !api_version_ok {
-        return RpcOutcome::response(error_response(
-            response_id,
-            RpcError::new(INVALID_REQUEST, "Invalid Request: api_version must be \"2.0\""),
-        ));
-    }
-
     let action = match object.get("action").and_then(Value::as_str) {
         Some(action) if !action.is_empty() => action.to_string(),
         _ => {
@@ -231,7 +224,7 @@ pub async fn handle_text(state: &AppState, client_id: u64, text: &str) -> RpcOut
 
 fn success_response(id: Value, result: Value) -> Value {
     json!({
-        "api_version": "2.0",
+        "api_version": "1.0",
         "result": result,
         "id": id,
     })
@@ -245,7 +238,7 @@ fn error_response(id: Value, err: RpcError) -> Value {
         error.insert("data".to_string(), data);
     }
     json!({
-        "api_version": "2.0",
+        "api_version": "1.0",
         "error": Value::Object(error),
         "id": id,
     })
@@ -464,13 +457,6 @@ struct CurrencyIdParams {
 struct EmptyParams {}
 
 #[derive(Debug, Deserialize)]
-struct AccountBalanceParams {
-    uid: String,
-    #[serde(default)]
-    currency: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
 struct TransferParams {
     from: String,
     to: String,
@@ -513,25 +499,12 @@ struct TransactionListParams {
 }
 
 #[derive(Debug, Deserialize)]
-struct SubscribeParams {
-    uid: String,
-    #[serde(default)]
-    event_types: Option<Vec<String>>,
-}
 
-#[derive(Debug, Deserialize)]
-struct UnsubscribeParams {
-    uid: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct BindInitiateParams {
-    uid: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct BindConfirmParams {
-    code: String,
+/// 钱包 ID 规范化：去空白并做基本合法性校验，返回原值（钱包 ID 即主键，无需映射）。
+fn require_wallet(raw: &str) -> Result<&str, RpcError> {
+    let trimmed = raw.trim();
+    require_non_empty("wallet_id", trimmed)?;
+    Ok(trimmed)
 }
 
 async fn dispatch(
@@ -621,26 +594,10 @@ async fn dispatch(
             state.storage.delete_currency(&p.id).await?;
             Ok((json!({"ok": true}), Vec::new()))
         }
-        "account.balance" => {
-            let p: AccountBalanceParams = parse_params(params)?;
-            require_non_empty("uid", &p.uid)?;
-            let currency = resolve_currency(state, p.currency).await?;
-            let account = state
-                .storage
-                .get_or_create_account(&p.uid, &currency)
-                .await?;
-            Ok((
-                json!({
-                    "balance": account.balance,
-                    "currency": account.currency,
-                }),
-                Vec::new(),
-            ))
-        }
         "transfer" => {
             let p: TransferParams = parse_params(params)?;
-            require_non_empty("from", &p.from)?;
-            require_non_empty("to", &p.to)?;
+            require_non_empty("from", require_wallet(&p.from)))?;
+            require_non_empty("to", require_wallet(&p.to)))?;
             if p.from == p.to {
                 return Err(invalid_params("from and to must be different accounts"));
             }
@@ -648,7 +605,7 @@ async fn dispatch(
             let currency = resolve_currency(state, p.currency).await?;
             let outcome = state
                 .storage
-                .apply_transfer(&p.from, &p.to, &currency, p.amount, p.memo)
+                .apply_transfer(require_wallet(&p.from)), require_wallet(&p.to)), &currency, p.amount, p.memo)
                 .await?;
             let result = json!({
                 "tx_id": outcome.tx.id,
@@ -660,12 +617,12 @@ async fn dispatch(
         }
         "mint" => {
             let p: MintParams = parse_params(params)?;
-            require_non_empty("to", &p.to)?;
+            require_non_empty("to", require_wallet(&p.to)))?;
             validate_amount(p.amount)?;
             let currency = resolve_currency(state, p.currency).await?;
             let outcome = state
                 .storage
-                .apply_mint(&p.to, &currency, p.amount, p.memo)
+                .apply_mint(require_wallet(&p.to)), &currency, p.amount, p.memo)
                 .await?;
             let new_balance = outcome.to_balance.unwrap_or(0);
             let result = json!({
@@ -679,12 +636,12 @@ async fn dispatch(
         }
         "burn" => {
             let p: BurnParams = parse_params(params)?;
-            require_non_empty("from", &p.from)?;
+            require_non_empty("from", require_wallet(&p.from)))?;
             validate_amount(p.amount)?;
             let currency = resolve_currency(state, p.currency).await?;
             let outcome = state
                 .storage
-                .apply_burn(&p.from, &currency, p.amount, p.memo)
+                .apply_burn(require_wallet(&p.from)), &currency, p.amount, p.memo)
                 .await?;
             let new_balance = outcome.from_balance.unwrap_or(0);
             let result = json!({
@@ -698,7 +655,7 @@ async fn dispatch(
         }
         "transaction.list" => {
             let p: TransactionListParams = parse_params(params)?;
-            require_non_empty("uid", &p.uid)?;
+            require_non_empty("uid", require_wallet(&p.uid)))?;
             let currency = resolve_currency(state, p.currency).await?;
             let limit = p.limit.unwrap_or(DEFAULT_TX_LIMIT);
             if limit <= 0 {
@@ -710,7 +667,7 @@ async fn dispatch(
             // Fetch one extra row to determine whether another page exists.
             let mut transactions = state
                 .storage
-                .list_transactions(&p.uid, &currency, limit + 1, cursor.as_deref())
+                .list_transactions(require_wallet(&p.uid)), &currency, limit + 1, cursor.as_deref())
                 .await?;
             let has_more = transactions.len() as i64 > limit;
             if has_more {
@@ -729,74 +686,6 @@ async fn dispatch(
                 Vec::new(),
             ))
         }
-        "subscribe" => {
-            let p: SubscribeParams = parse_params(params)?;
-            require_non_empty("uid", &p.uid)?;
-            let filter = normalize_event_types(p.event_types)?;
-
-            let mut client = state.clients.get_mut(&client_id).ok_or_else(|| {
-                RpcError::new(STORAGE_ERROR, "client connection is no longer registered")
-            })?;
-            match filter {
-                None => {
-                    // Empty filter set means "all events".
-                    client.subscriptions.insert(p.uid.clone(), HashSet::new());
-                }
-                Some(types) => {
-                    let set = client.subscriptions.entry(p.uid.clone()).or_default();
-                    // If the client already subscribed to all events, keep it that way.
-                    if !set.is_empty() {
-                        set.extend(types);
-                    }
-                }
-            }
-            let event_types: Vec<String> = match client.subscriptions.get(&p.uid) {
-                Some(set) if set.is_empty() => KNOWN_EVENTS.iter().map(|s| s.to_string()).collect(),
-                Some(set) => {
-                    let mut sorted: Vec<String> = set.iter().cloned().collect();
-                    sorted.sort();
-                    sorted
-                }
-                None => Vec::new(),
-            };
-            drop(client);
-            Ok((
-                json!({
-                    "ok": true,
-                    "uid": p.uid,
-                    "event_types": event_types,
-                }),
-                Vec::new(),
-            ))
-        }
-        "unsubscribe" => {
-            let p: UnsubscribeParams = parse_params(params)?;
-            require_non_empty("uid", &p.uid)?;
-            if let Some(mut client) = state.clients.get_mut(&client_id) {
-                client.subscriptions.remove(&p.uid);
-            }
-            Ok((json!({"ok": true, "uid": p.uid}), Vec::new()))
-        }
-        "bind.initiate" => {
-            let p: BindInitiateParams = parse_params(params)?;
-            require_non_empty("uid", &p.uid)?;
-            let code = state.bind.initiate(&p.uid);
-            Ok((json!({"code": code}), Vec::new()))
-        }
-        "bind.confirm" => {
-            let p: BindConfirmParams = parse_params(params)?;
-            match state.bind.confirm(&p.code) {
-                Some(uid) => {
-                    let broadcasts = vec![Broadcast {
-                        uid: uid.clone(),
-                        method: EVENT_BIND_CONFIRMED.to_string(),
-                        params: json!({"uid": uid}),
-                    }];
-                    Ok((json!({"ok": true, "uid": uid}), broadcasts))
-                }
-                None => Ok((json!({"ok": false, "uid": Value::Null}), Vec::new())),
-            }
-        }
         other => Err(RpcError::new(
             METHOD_NOT_FOUND,
             format!("Method not found: {other}"),
@@ -804,8 +693,6 @@ async fn dispatch(
     }
 }
 
-/// `None` means subscribe to every event. An empty array is treated like an
-/// omitted filter ("all events").
 fn normalize_event_types(
     event_types: Option<Vec<String>>,
 ) -> Result<Option<HashSet<String>>, RpcError> {

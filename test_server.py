@@ -20,7 +20,7 @@ async def test_server():
             
             # Send currency.list request
             request = {
-                "api_version": "2.0",
+                "api_version": "1.0",
                 "action": "currency.list",
                 "data": {},
                 "id": str(uuid.uuid4())

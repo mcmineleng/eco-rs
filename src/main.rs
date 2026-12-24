@@ -216,10 +216,8 @@ fn print_help() {
   burn <from> <to> <amount> [currency]
   transfer <from> <to> <amount> [currency]
   tx <uid> [currency] [limit]
-  subscribe <uid>
-  unsubscribe <uid>
-  bind initiate <uid>
-  bind confirm <code>
+  subscribe <wallet_id> [event_types...]
+  unsubscribe <wallet_id>
   raw <json>                直接发送一条原始请求
 
 环境变量: ECONOMY_CONFIG(默认配置路径), RUST_LOG"#
@@ -502,18 +500,16 @@ fn build_request(args: &[String]) -> Result<(String, serde_json::Value), String>
                 other => Err(format!("未知 currency 子命令 {other}")),
             }
         }
-        "balance" => Ok(("account.balance".into(), json!({"uid": need(rest, 0, "uid")?, "currency": opt(rest, 1)}))),
-        "mint" => Ok(("mint".into(), json!({"to": need(rest, 0, "to")?, "amount": parse_amount(need(rest, 1, "amount")?)?, "currency": opt(rest, 2)}))),
-        "burn" => Ok(("burn".into(), json!({"from": need(rest, 0, "from")?, "amount": parse_amount(need(rest, 1, "amount")?)?, "currency": opt(rest, 2)}))),
-        "transfer" => Ok(("transfer".into(), json!({"from": need(rest, 0, "from")?, "to": need(rest, 1, "to")?, "amount": parse_amount(need(rest, 2, "amount")?)?, "currency": opt(rest, 3)}))),
-        "tx" => Ok(("transaction.list".into(), json!({"uid": need(rest, 0, "uid")?, "currency": opt(rest, 1), "limit": opt(rest, 2).and_then(|x| x.parse::<i64>().ok())}))),
-        "subscribe" => Ok(("subscribe".into(), json!({"uid": need(rest, 0, "uid")?}))),
-        "unsubscribe" => Ok(("unsubscribe".into(), json!({"uid": need(rest, 0, "uid")?}))),
+        "balance" => Ok(("wallet.balance".into(), json!({"wallet_id": need(rest, 0, "wallet_id")?, "currency": opt(rest, 1)}))),
+        "mint" => Ok(("mint".into(), json!({"wallet_id": need(rest, 0, "wid")?, "amount": parse_amount(need(rest, 1, "amount")?)?, "currency": opt(rest, 2)}))),
+        "burn" => Ok(("burn".into(), json!({"wallet_id": need(rest, 0, "wid")?, "amount": parse_amount(need(rest, 1, "amount")?)?, "currency": opt(rest, 2)}))),
+        "transfer" => Ok(("transfer".into(), json!({"wallet_id": need(rest, 0, "wid")?, "to": need(rest, 1, "to")?, "amount": parse_amount(need(rest, 2, "amount")?)?, "currency": opt(rest, 3)}))),
+        "tx" => Ok(("transaction.list".into(), json!({"wallet_id": need(rest, 0, "wallet_id")?, "currency": opt(rest, 1), "limit": opt(rest, 2).and_then(|x| x.parse::<i64>().ok())}))),
+        "subscribe" => Ok(("wallet.subscribe".into(), json!({"wallet_id": need(rest, 0, "wallet_id")?, "event_types": rest.get(1..).map(|v| v.to_vec())})),
+        "unsubscribe" => Ok(("wallet.unsubscribe".into(), json!({"wallet_id": need(rest, 0, "wallet_id")?})),
         "bind" => {
             let (sub, r) = rest.split_first().ok_or_else(|| t("ctl.bind_need_sub"))?;
             match sub.as_str() {
-                "initiate" => Ok(("bind.initiate".into(), json!({"uid": need(r, 0, "uid")?}))),
-                "bind" | "confirm" => Ok(("bind.confirm".into(), json!({"code": need(r, 0, "code")?}))),
                 other => Err(t_vars("err.unknown_subcommand", kv("cmd", format!("bind {other}")))),
             }
         }
@@ -585,7 +581,7 @@ async fn ctl_call(
     let target = resolve_target(address)?;
     let id = uuid::Uuid::new_v4().to_string();
     let req = serde_json::json!({
-        "api_version": "2.0",
+        "api_version": "1.0",
         "action": action,
         "data": data,
         "id": id,

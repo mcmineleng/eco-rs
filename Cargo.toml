@@ -15,6 +15,11 @@ path = "src/lib.rs"
 name = "client"
 path = "examples/client.rs"
 
+[features]
+default = []
+# 启用 MySQL/MariaDB 后端（sqlx 的 mysql 驱动，仍是原来的 sqlx，无新依赖）
+mysql = ["sqlx/mysql"]
+
 [dependencies]
 tokio = { version = "1", features = ["full"] }
 tokio-tungstenite = { version = "0.24", features = ["handshake"] }

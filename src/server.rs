@@ -401,15 +401,18 @@ impl AppState {
 
 pub struct ClientInfo {
     pub sender: mpsc::UnboundedSender<Message>,
-    /// uid -> event type filter. An empty set means "all events".
+    /// 连接握手时上报的平台 ID（`X-Platform-Id` 头）。
+    pub platform_id: Option<String>,
+    /// 钱包 -> 事件类型过滤。空集合 = 该钱包全部事件。
     pub subscriptions: HashMap<String, HashSet<String>>,
 }
 
 impl ClientInfo {
-    pub fn accepts(&self, uid: &str, event_type: &str) -> bool {
-        match self.subscriptions.get(uid) {
-            Some(types) => types.is_empty() || types.contains(event_type),
+    /// 该连接是否接收某条钱包定向事件：订阅了对应钱包，且事件类型过滤通过。
+    pub fn accepts(&self, wallet_id: &str, event: &str) -> bool {
+        match self.subscriptions.get(wallet_id) {
             None => false,
+            Some(types) => types.is_empty() || types.contains(event),
         }
     }
 }
@@ -425,7 +428,7 @@ pub struct Broadcast {
 /// `uid` for `method` (respecting the per-subscription event type filter).
 pub fn broadcast_event(state: &AppState, broadcast: Broadcast) {
     let notification = json!({
-        "api_version": "2.0",
+        "api_version": "1.0",
         "action": broadcast.method,
         "data": broadcast.params,
     });
@@ -440,7 +443,7 @@ pub fn broadcast_event(state: &AppState, broadcast: Broadcast) {
     let mut delivered = 0usize;
     for entry in state.clients.iter() {
         let client = entry.value();
-        if client.accepts(&broadcast.uid, &broadcast.method) {
+if client.accepts(&broadcast.uid, &broadcast.method) {
             if client.sender.send(Message::Text(text.clone())).is_ok() {
                 delivered += 1;
             }
