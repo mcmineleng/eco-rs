@@ -22,6 +22,7 @@ use crate::models::{
     Amount, Currency, CurrencyUpdate, Event, JoinClaim, Transaction as Tx, TxType, WalletSummary,
 };
 use crate::storage::RemoveWalletOutcome;
+use crate::storage::wallet_sql::impl_wallet_sql_mysql;
 
 const SCHEMA: &[&str] = &[
     r#"CREATE TABLE IF NOT EXISTS currencies (
@@ -206,8 +207,7 @@ fn parse_ts(s: String) -> DateTime<Utc> {
 
 fn fmt_ts(t: DateTime<Utc>) -> String { t.format("%Y-%m-%d %H:%M:%S%.6f").to_string() }
 
-#[async_trait]
-crate::storage::wallet_sql::impl_wallet_sql_mysql!(MySqlStorage);
+impl_wallet_sql_mysql!(MySqlStorage);
 
 impl Storage for MySqlStorage {
     async fn create_currency(&self, c: Currency) -> Result<(), StorageError> {

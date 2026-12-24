@@ -13,6 +13,7 @@ use crate::models::{
     now, Account, Currency, CurrencyUpdate, Event, LedgerOutcome, Transaction, TransferResult,
     TxType, WalletJoinRequest, WalletMembership, WalletSummary,
 };
+use crate::storage::wallet_sql::impl_wallet_sql_sqlite;
 use crate::storage::{RemoveWalletOutcome, StorageError};
 use crate::storage::{
     checked_add, checked_sub, validate_non_negative_amount, validate_positive_amount,
