@@ -22,6 +22,9 @@ pub struct Config {
     pub server: ServerConfig,
     #[serde(default)]
     pub bind: BindConfig,
+    /// 加入码（钱包加入请求）配置。
+    #[serde(default)]
+    pub join: JoinConfig,
     /// 钱包加入码设置（与 `bind` 同一结构，字段缺省时沿用 `bind`）。
     /// Optional top-level alias for `server.listeners`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -39,7 +42,7 @@ impl Default for Config {
                 uds_path: None,
             },
             bind: BindConfig::default(),
-            join: BindConfig::default(),
+            join: JoinConfig::default(),
             listeners: Vec::new(),
         }
     }
@@ -198,6 +201,9 @@ pub struct BindConfig {
     #[serde(default = "default_code_charset")]
     pub code_charset: String,
 }
+
+/// 加入码配置（钱包加入请求）。与绑定码同构，独立命名以便分别调参。
+pub type JoinConfig = BindConfig;
 
 impl Default for BindConfig {
     fn default() -> Self {

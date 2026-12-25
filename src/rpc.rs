@@ -226,7 +226,8 @@ pub async fn handle_text(state: &AppState, client_id: u64, text: &str) -> RpcOut
         }
     };
 
-    match dispatch(state, client_id, &action, data, client).await {
+    let actor_platform = state.clients.get(&client_id).and_then(|c| c.platform_id.clone());
+    match dispatch(state, client_id, &action, data, actor_platform).await {
         Ok((result, broadcasts)) => {
             if is_notification {
                 RpcOutcome::notification(broadcasts)
@@ -583,14 +584,14 @@ struct WalletRespondParams {
 /// 解析操作身份：(platform_id, platform_uid)。
 /// `platform_id` 显式传入时视为以他人客户端身份操作；不传则用连接自身。
 fn resolve_actor(
-    client: &ClientInfo,
+    client_platform: Option<&str>,
     explicit_pid: Option<String>,
     explicit_puid: Option<String>,
 ) -> Result<(Option<String>, String), RpcError> {
     let pid = explicit_pid
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
-        .or_else(|| client.platform_id.clone());
+        .or_else(|| client_platform.map(|v| v.to_string()));
     let puid = explicit_puid
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
@@ -619,12 +620,12 @@ async fn dispatch(
     _client_id: u64,
     method: &str,
     params: Map<String, Value>,
-    client: &ClientInfo,
+    actor_platform: Option<String>,
 ) -> Result<(Value, Vec<Broadcast>), RpcError> {
     match method {
         "wallet.create" => {
             let p: WalletCreateParams = parse_params(params)?;
-            let (pid, puid) = resolve_actor(client, p.platform_id, p.platform_uid)?;
+            let (pid, puid) = resolve_actor(actor_platform.as_deref(), p.platform_id, p.platform_uid)?;
             let wid = p.wallet_id.as_deref().map(|v| v.trim()).filter(|v| !v.is_empty());
             if let Some(w) = wid {
                 require_non_empty("wallet_id", w)?;
@@ -642,7 +643,7 @@ async fn dispatch(
         }
         "wallet.list" => {
             let p: WalletListParams = parse_params(params)?;
-            let (_pid, puid) = resolve_actor(client, p.platform_id, p.platform_uid)?;
+            let (_pid, puid) = resolve_actor(actor_platform.as_deref(), p.platform_id, p.platform_uid)?;
             let wallets = state.storage.list_wallets(&puid).await?;
             let default_wallet_id = state.storage.get_default_wallet(&puid).await?;
             Ok((
@@ -656,7 +657,7 @@ async fn dispatch(
         }
         "wallet.default" => {
             let p: WalletRefParams = parse_params(params)?;
-            let (_pid, puid) = resolve_actor(client, p.platform_id, p.platform_uid)?;
+            let (_pid, puid) = resolve_actor(actor_platform.as_deref(), p.platform_id, p.platform_uid)?;
             match p.wallet_id.as_deref().map(|v| v.trim()).filter(|v| !v.is_empty()) {
                 Some(wid) => {
                     state.storage.set_default_wallet(&puid, wid).await?;
@@ -670,7 +671,7 @@ async fn dispatch(
         }
         "wallet.remove" => {
             let p: WalletRefParams = parse_params(params)?;
-            let (_pid, puid) = resolve_actor(client, p.platform_id, p.platform_uid)?;
+            let (_pid, puid) = resolve_actor(actor_platform.as_deref(), p.platform_id, p.platform_uid)?;
             let wid = state.storage.resolve_wallet(&puid, p.wallet_id.as_deref()).await?;
             let outcome = state.storage.remove_wallet(&puid, &wid).await?;
             let mut broadcasts = Vec::new();
@@ -685,7 +686,7 @@ async fn dispatch(
         }
         "wallet.add" => {
             let p: WalletAddParams = parse_params(params)?;
-            let (pid, puid) = resolve_actor(client, p.platform_id, Some(p.platform_uid))?;
+            let (pid, puid) = resolve_actor(actor_platform.as_deref(), p.platform_id, Some(p.platform_uid))?;
             let cfg = state.config.join.clone();
             let code = generate_join_code(&cfg.code_charset, cfg.code_length);
             let now_ts = now();
@@ -716,7 +717,7 @@ async fn dispatch(
         }
         "wallet.respond" => {
             let p: WalletRespondParams = parse_params(params)?;
-            let (pid, puid) = resolve_actor(client, p.platform_id, p.platform_uid)?;
+            let (pid, puid) = resolve_actor(actor_platform.as_deref(), p.platform_id, p.platform_uid)?;
             let wid = require_wallet(&p.wallet_id)?.to_string();
             if !state.storage.holds_wallet(&puid, &wid).await? {
                 return Err(RpcError::new(WALLET_NOT_A_HOLDER, format!("{puid} does not hold {wid}")));

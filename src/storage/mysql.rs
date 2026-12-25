@@ -215,6 +215,45 @@ fn fmt_ts(t: DateTime<Utc>) -> String { t.format("%Y-%m-%d %H:%M:%S%.6f").to_str
 
 impl_wallet_sql_mysql!(MySqlStorage);
 
+// 行映射：写具体 Row 类型，不用泛型（sqlx 的 ColumnIndex/Decode 在泛型上下文无法单态化）。
+impl MySqlStorage {
+    pub(crate) fn row_to_wallet_summary(
+        r: &sqlx::mysql::MySqlRow,
+    ) -> crate::storage::WalletSummary {
+        crate::storage::WalletSummary {
+            wallet_id: r.try_get::<String, _>("wallet_id").unwrap_or_default(),
+            is_default: r
+                .try_get::<i64, _>("is_default")
+                .map(|v| v != 0)
+                .unwrap_or(false),
+            created_at: r.try_get::<i64, _>("created_at").unwrap_or(0),
+        }
+    }
+
+    pub(crate) fn row_to_join_request(
+        r: &sqlx::mysql::MySqlRow,
+    ) -> Result<crate::storage::WalletJoinRequest, crate::storage::StorageError> {
+        let data: Option<String> = r.try_get("data").ok().flatten();
+        Ok(crate::storage::WalletJoinRequest {
+            code: r.try_get("code").map_err(map_db)?,
+            platform_uid: r.try_get("platform_uid").map_err(map_db)?,
+            created_at: r.try_get("created_at").map_err(map_db)?,
+            expires_at: r.try_get("expires_at").map_err(map_db)?,
+            claimed: r
+                .try_get::<i64, _>("claimed")
+                .map(|v| v != 0)
+                .map_err(map_db)?,
+            responder_puid: r.try_get("responder_puid").ok().flatten(),
+            responder_platform_id: r.try_get("responder_platform_id").ok().flatten(),
+            wallet_id: r.try_get("wallet_id").ok().flatten(),
+            username: r.try_get("username").ok().flatten(),
+            nickname: r.try_get("nickname").ok().flatten(),
+            data: data.map(|s| serde_json::from_str(&s)).transpose()?,
+        })
+    }
+}
+
+
 impl Storage for MySqlStorage {
     async fn create_currency(&self, c: Currency) -> Result<(), StorageError> {
         let r = sqlx::query("INSERT INTO currencies(id,display_names,description,symbol,decimals,created_at,total_supply) VALUES(?,?,?,?,?,?,0)")
@@ -397,7 +436,94 @@ impl Storage for MySqlStorage {
         rows.into_iter().map(|(ev, d, ca)| Ok(Event { event: ev, data: serde_json::from_str(&d)?, created_at: parse_ts(ca) })).collect()
     }
 
-    async fn save_join_request(&self, r: &WalletJoinRequest) -> Result<(), StorageError> {
+    // 钱包持有关系 / 加入请求：具体逻辑由 impl_wallet_sql_mysql! 生成为固有方法，
+    // 这里做 trait 转发，避免两套实现分叉。
+    async fn create_wallet(
+        &self,
+        wallet_id: Option<&str>,
+        platform_uid: &str,
+        is_default: bool,
+    ) -> Result<WalletMembership, StorageError> {
+        Self::create_wallet(self, wallet_id, platform_uid, is_default).await
+    }
+
+    async fn list_wallets(&self, platform_uid: &str) -> Result<Vec<WalletSummary>, StorageError> {
+        Self::list_wallets(self, platform_uid).await
+    }
+
+    async fn get_default_wallet(&self, platform_uid: &str) -> Result<Option<String>, StorageError> {
+        Self::get_default_wallet(self, platform_uid).await
+    }
+
+    async fn set_default_wallet(
+        &self,
+        platform_uid: &str,
+        wallet_id: &str,
+    ) -> Result<(), StorageError> {
+        Self::set_default_wallet(self, platform_uid, wallet_id).await
+    }
+
+    async fn resolve_wallet(
+        &self,
+        platform_uid: &str,
+        wallet_id: Option<&str>,
+    ) -> Result<String, StorageError> {
+        Self::resolve_wallet(self, platform_uid, wallet_id).await
+    }
+
+    async fn holds_wallet(&self, platform_uid: &str, wallet_id: &str) -> Result<bool, StorageError> {
+        Self::holds_wallet(self, platform_uid, wallet_id).await
+    }
+
+    async fn remove_wallet(
+        &self,
+        platform_uid: &str,
+        wallet_id: &str,
+    ) -> Result<RemoveWalletOutcome, StorageError> {
+        Self::remove_wallet(self, platform_uid, wallet_id).await
+    }
+
+    async fn wallet_holders(&self, wallet_id: &str) -> Result<Vec<String>, StorageError> {
+        Self::wallet_holders(self, wallet_id).await
+    }
+
+    async fn save_join_request(&self, r: WalletJoinRequest) -> Result<(), StorageError> {
+        Self::save_join_request(self, r).await
+    }
+
+    async fn get_join_request(&self, code: &str) -> Result<Option<WalletJoinRequest>, StorageError> {
+        Self::get_join_request(self, code).await
+    }
+
+    async fn claim_join_request(
+        &self,
+        code: &str,
+        responder_puid: &str,
+        responder_platform_id: &str,
+        wallet_id: &str,
+        username: Option<String>,
+        nickname: Option<String>,
+        data: Option<serde_json::Value>,
+    ) -> Result<WalletJoinRequest, StorageError> {
+        Self::claim_join_request(
+            self,
+            code,
+            responder_puid,
+            responder_platform_id,
+            wallet_id,
+            username,
+            nickname,
+            data,
+        )
+        .await
+    }
+
+    async fn purge_expired_join_requests(&self, now_ts: i64) -> Result<u64, StorageError> {
+        Self::purge_expired_join_requests(self, now_ts).await
+    }
+
+    #[allow(dead_code)]
+    async fn save_join_request_legacy(&self, r: &WalletJoinRequest) -> Result<(), StorageError> {
         sqlx::query("INSERT INTO join_requests(code,platform_uid,expires_at,claimed_by_uid,claimed_wallet_id,claimed_username,claimed_nickname,claimed_data,claimed_at) VALUES(?,?,?,?,?,?,?,?,?)")
             .bind(&r.code).bind(&r.platform_uid).bind(fmt_ts(r.expires_at))
             .bind(r.claimed_by.as_ref().map(|c| &c.platform_uid)).bind(r.claimed_by.as_ref().map(|c| &c.wallet_id))
@@ -419,7 +545,12 @@ impl Storage for MySqlStorage {
         Ok(rows.into_iter().filter_map(|r| req_from_row(r).ok()).find(|r| r.expires_at > Utc::now()))
     }
 
-    async fn claim_join_request(&self, code: &str, claim: &JoinClaim) -> Result<WalletJoinRequest, StorageError> {
+    #[allow(dead_code)]
+    async fn claim_join_request_legacy(
+        &self,
+        code: &str,
+        claim: &JoinClaim,
+    ) -> Result<WalletJoinRequest, StorageError> {
         let r = sqlx::query("UPDATE join_requests SET claimed_by_uid=?,claimed_wallet_id=?,claimed_username=?,claimed_nickname=?,claimed_data=?,claimed_at=? WHERE code=? AND claimed_by_uid IS NULL")
             .bind(&claim.platform_uid).bind(&claim.wallet_id).bind(&claim.username).bind(&claim.nickname)
             .bind(claim.data.as_ref().map(|v| v.to_string())).bind(fmt_ts(claim.claimed_at)).bind(code)

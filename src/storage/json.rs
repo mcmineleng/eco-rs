@@ -154,7 +154,7 @@ impl JsonStorage {
 
     // ── 钱包持有关系 ──────────────────────────────────
     fn gen_wallet_id() -> String {
-        format!("w_{}", uuid::Uuid::new_v4().simple()[..12].to_string())
+        format!("w_{}", uuid::Uuid::new_v4().simple().chars().take(12).collect())
     }
 
     async fn create_wallet(
@@ -224,7 +224,8 @@ impl JsonStorage {
                     .get(wid)
                     .and_then(|m| m.values().next())
                     .copied()
-                    .unwrap_or(0),
+                    .and_then(|d| if d { Some(0i64) } else { None })
+                    .unwrap_or_else(|| crate::models::now_ts()),
             })
             .collect();
         out.sort_by(|a, b| {

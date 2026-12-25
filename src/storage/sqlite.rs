@@ -1055,6 +1055,45 @@ impl Storage for SqliteStorage {
 
 impl_wallet_sql_sqlite!();
 
+// 行映射：写具体 Row 类型，不用泛型（sqlx 的 ColumnIndex/Decode 在泛型上下文无法单态化）。
+impl SqliteStorage {
+    pub(crate) fn row_to_wallet_summary(
+        r: &sqlx::sqlite::SqliteRow,
+    ) -> crate::storage::WalletSummary {
+        crate::storage::WalletSummary {
+            wallet_id: r.try_get::<String, _>("wallet_id").unwrap_or_default(),
+            is_default: r
+                .try_get::<i64, _>("is_default")
+                .map(|v| v != 0)
+                .unwrap_or(false),
+            created_at: r.try_get::<i64, _>("created_at").unwrap_or(0),
+        }
+    }
+
+    pub(crate) fn row_to_join_request(
+        r: &sqlx::sqlite::SqliteRow,
+    ) -> Result<crate::storage::WalletJoinRequest, crate::storage::StorageError> {
+        let data: Option<String> = r.try_get("data").ok().flatten();
+        Ok(crate::storage::WalletJoinRequest {
+            code: r.try_get("code").map_err(map_db)?,
+            platform_uid: r.try_get("platform_uid").map_err(map_db)?,
+            created_at: r.try_get("created_at").map_err(map_db)?,
+            expires_at: r.try_get("expires_at").map_err(map_db)?,
+            claimed: r
+                .try_get::<i64, _>("claimed")
+                .map(|v| v != 0)
+                .map_err(map_db)?,
+            responder_puid: r.try_get("responder_puid").ok().flatten(),
+            responder_platform_id: r.try_get("responder_platform_id").ok().flatten(),
+            wallet_id: r.try_get("wallet_id").ok().flatten(),
+            username: r.try_get("username").ok().flatten(),
+            nickname: r.try_get("nickname").ok().flatten(),
+            data: data.map(|s| serde_json::from_str(&s)).transpose()?,
+        })
+    }
+}
+
+
     async fn push_event(&self, event: Event) -> Result<(), StorageError> {
         let mut conn = self.pool.acquire().await.map_err(db)?;
         insert_event(&mut conn, &event).await

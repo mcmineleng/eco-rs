@@ -694,7 +694,9 @@ async fn handle_connection<S>(
             Ok(value) => *platform_slot_for_callback.lock().unwrap_or_else(|e| e.into_inner()) = value,
             Err(status) => {
                 warn!(listener = %auth_listener, peer = %auth_peer, header = PLATFORM_ID_HEADER, "WebSocket upgrade rejected: platform id missing or invalid");
-                return Err(ErrorResponse::with_status(status, response));
+                let mut resp = response;
+                *resp.status_mut() = status;
+                return Err(resp);
             }
         }
         let authorized = request

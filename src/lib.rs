@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod bus;
 pub mod bind;
+pub mod bind_storage;
 pub mod config;
 pub mod error_code;
 pub mod i18n;
