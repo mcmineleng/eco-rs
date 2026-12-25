@@ -13,7 +13,7 @@ use crate::models::{
     now, Account, Currency, CurrencyUpdate, Event, LedgerOutcome, Transaction, TransferResult,
     TxType, WalletJoinRequest, WalletMembership, WalletSummary,
 };
-use crate::storage::wallet_sql::impl_wallet_sql_sqlite; #[allow(unused_imports)] use __wallet_sql_entry_sqlite as _;
+use __wallet_sql_entry_sqlite as _;  // 触发宏在定义模块展开
 use crate::storage::{
     checked_add, checked_sub, validate_non_negative_amount, validate_positive_amount,
     validate_transfer_parties, RemoveWalletOutcome, Storage, StorageError,

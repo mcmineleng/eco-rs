@@ -22,7 +22,7 @@ use crate::models::{
     Amount, Currency, CurrencyUpdate, Event, JoinClaim, Transaction as Tx, TxType, WalletSummary,
 };
 use crate::storage::RemoveWalletOutcome;
-use crate::storage::wallet_sql::impl_wallet_sql_mysql;
+
 
 // 供 `wallet_sql` 共用宏调用（宏在独立模块展开，需要一个 crate 内可见的错误转换入口）。
 #[doc(hidden)]
@@ -217,7 +217,7 @@ __wallet_sql_entry_mysql!();
 
 // 行映射：写具体 Row 类型，不用泛型（sqlx 的 ColumnIndex/Decode 在泛型上下文无法单态化）。
 impl MySqlStorage {
-impl_wallet_sql_mysqls!();
+use __wallet_sql_entry_mysql as _;  // 触发宏在定义模块展开
 }
     pub(crate) fn row_to_join_request(
         r: &sqlx::mysql::MySqlRow,

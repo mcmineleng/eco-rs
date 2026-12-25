@@ -9,7 +9,7 @@
 // （fn f<R: ::sqlx::Row>）——sqlx 的 ColumnIndex / Decode 关联类型在泛型
 // 上下文无法单态化，会引发一片 E0277。行映射由各后端自己写具体函数。
 
-macro_rules! impl_wallet_sql_sqlite {
+macro_rules! __impl_wallet_sql_sqlite {
     () => {
         __wallet_sql_body!(
             crate::storage::sqlite::SqliteStorage,
@@ -19,7 +19,7 @@ macro_rules! impl_wallet_sql_sqlite {
     };
 }
 
-macro_rules! impl_wallet_sql_mysql {
+macro_rules! __impl_wallet_sql_mysql {
     () => {
         __wallet_sql_body!(
             crate::storage::mysql::MySqlStorage,
