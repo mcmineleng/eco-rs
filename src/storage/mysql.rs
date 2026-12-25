@@ -213,11 +213,10 @@ fn parse_ts(s: String) -> DateTime<Utc> {
 
 fn fmt_ts(t: DateTime<Utc>) -> String { t.format("%Y-%m-%d %H:%M:%S%.6f").to_string() }
 
-__wallet_sql_entry_mysql!();
 
 // 行映射：写具体 Row 类型，不用泛型（sqlx 的 ColumnIndex/Decode 在泛型上下文无法单态化）。
 impl MySqlStorage {
-use __wallet_sql_entry_mysql as _;  // 触发宏在定义模块展开
+    // 钱包 SQL 方法由 wallet_sql.rs 中的宏在定义模块展开生成（固有方法）。
 }
     pub(crate) fn row_to_join_request(
         r: &sqlx::mysql::MySqlRow,
@@ -240,6 +239,7 @@ use __wallet_sql_entry_mysql as _;  // 触发宏在定义模块展开
             data: data.map(|s| serde_json::from_str(&s)).transpose()?,
         })
     }
+}
 }
 
 

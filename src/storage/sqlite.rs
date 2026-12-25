@@ -13,7 +13,7 @@ use crate::models::{
     now, Account, Currency, CurrencyUpdate, Event, LedgerOutcome, Transaction, TransferResult,
     TxType, WalletJoinRequest, WalletMembership, WalletSummary,
 };
-use __wallet_sql_entry_sqlite as _;  // 触发宏在定义模块展开
+use __wallet_sql_entry_sqlite as _;
 use crate::storage::{
     checked_add, checked_sub, validate_non_negative_amount, validate_positive_amount,
     validate_transfer_parties, RemoveWalletOutcome, Storage, StorageError,
@@ -1083,10 +1083,6 @@ impl Storage for SqliteStorage {
 }
 
 
-// 行映射：写具体 Row 类型，不用泛型（sqlx 的 ColumnIndex/Decode 在泛型上下文无法单态化）。
-impl SqliteStorage {
-__wallet_sql_entry_sqlite!();
-}
     pub(crate) fn row_to_join_request(
         r: &sqlx::sqlite::SqliteRow,
     ) -> Result<crate::storage::WalletJoinRequest, crate::storage::StorageError> {
@@ -1108,6 +1104,7 @@ __wallet_sql_entry_sqlite!();
             data: data.map(|s| serde_json::from_str(&s)).transpose()?,
         })
     }
+}
 }
 
 
