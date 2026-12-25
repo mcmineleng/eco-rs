@@ -382,13 +382,21 @@ pub struct AppState {
     pub bind: Arc<BindBus>,
     pub auth: Arc<AuthManager>,
     pub clients: Arc<DashMap<u64, ClientInfo>>,
+    /// 加入码配置（wallet.add 生成码时用）。
+    pub join_cfg: crate::config::JoinConfig,
     next_client_id: AtomicU64,
 }
 
 impl AppState {
-    pub fn new(storage: Arc<dyn Storage>, bind: Arc<BindBus>, auth: Arc<AuthManager>) -> Arc<Self> {
+    pub fn new(
+        storage: Arc<dyn Storage>,
+        bind: Arc<BindBus>,
+        auth: Arc<AuthManager>,
+        join_cfg: crate::config::JoinConfig,
+    ) -> Arc<Self> {
         Arc::new(Self {
             storage,
+            join_cfg,
             bind,
             auth,
             clients: Arc::new(DashMap::new()),
@@ -694,7 +702,7 @@ async fn handle_connection<S>(
             Ok(value) => *platform_slot_for_callback.lock().unwrap_or_else(|e| e.into_inner()) = value,
             Err(status) => {
                 warn!(listener = %auth_listener, peer = %auth_peer, header = PLATFORM_ID_HEADER, "WebSocket upgrade rejected: platform id missing or invalid");
-                let mut resp = response;
+                let mut resp: Response<Option<String>> = response.map(|_| None);
                 *resp.status_mut() = status;
                 return Err(resp);
             }

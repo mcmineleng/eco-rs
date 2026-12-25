@@ -6,23 +6,31 @@
 //
 // 注意：本文件被 storage/mod.rs 用 include!() 内联，作用域里没有 use 导入，
 // 所有外部名字都必须写完整路径。另外不要在这里写泛型行映射函数
-// （fn f<R: sqlx::Row>）——sqlx 的 ColumnIndex / Decode 关联类型在泛型
+// （fn f<R: ::sqlx::Row>）——sqlx 的 ColumnIndex / Decode 关联类型在泛型
 // 上下文无法单态化，会引发一片 E0277。行映射由各后端自己写具体函数。
 
 macro_rules! impl_wallet_sql_sqlite {
     () => {
-        impl_wallet_sql!(crate::storage::sqlite::SqliteStorage, sqlx::Sqlite);
+        impl_wallet_sql_body!(
+            crate::storage::sqlite::SqliteStorage,
+            ::sqlx::Sqlite,
+            crate::storage::sqlite::map_db
+        );
     };
 }
 
 macro_rules! impl_wallet_sql_mysql {
     () => {
-        impl_wallet_sql!(crate::storage::mysql::MySqlStorage, sqlx::MySql);
+        impl_wallet_sql_body!(
+            crate::storage::mysql::MySqlStorage,
+            ::sqlx::MySql,
+            crate::storage::mysql::map_db
+        );
     };
 }
 
-macro_rules! impl_wallet_sql {
-    ($t:ty, $q:ty) => {
+macro_rules! impl_wallet_sql_body {
+    ($t:ty, $q:ty, $mapdb:path) => {
         impl $t {
             async fn create_wallet(
                 &self,
@@ -30,53 +38,53 @@ macro_rules! impl_wallet_sql {
                 platform_uid: &str,
                 is_default: bool,
             ) -> Result<crate::storage::WalletMembership, crate::storage::StorageError> {
-                let mut conn = self.pool.acquire().await.map_err(map_db)?;
-                let mut tx = conn.begin().await.map_err(map_db)?;
+                let mut conn = self.pool.acquire().await.map_err($mapdb)?;
+                let mut tx = conn.begin().await.map_err($mapdb)?;
                 let wid_owned: String;
                 let wid = match wallet_id {
                     Some(v) if !v.trim().is_empty() => v.trim(),
                     _ => loop {
                         wid_owned = format!("w_{}", &uuid::Uuid::new_v4().simple()[..12]);
-                        let cnt: i64 = sqlx::query_scalar(
+                        let cnt: i64 = ::sqlx::query_scalar(
                             "SELECT COUNT(*) FROM wallet_memberships WHERE wallet_id = ?",
                         )
                         .bind(&wid_owned)
                         .fetch_one(&mut *tx)
                         .await
-                        .map_err(map_db)?;
+                        .map_err($mapdb)?;
                         if cnt == 0 {
                             break wid_owned.as_str();
                         }
                     },
                 };
-                let exists: i64 = sqlx::query_scalar(
+                let exists: i64 = ::sqlx::query_scalar(
                     "SELECT COUNT(*) FROM wallet_memberships WHERE wallet_id = ? AND platform_uid = ?",
                 )
                 .bind(wid)
                 .bind(platform_uid)
                 .fetch_one(&mut *tx)
                 .await
-                .map_err(map_db)?;
+                .map_err($mapdb)?;
                 if exists > 0 {
                     return Err(crate::storage::StorageError::WalletExists(wid.to_string()));
                 }
-                let any: i64 = sqlx::query_scalar(
+                let any: i64 = ::sqlx::query_scalar(
                     "SELECT COUNT(*) FROM wallet_memberships WHERE platform_uid = ?",
                 )
                 .bind(platform_uid)
                 .fetch_one(&mut *tx)
                 .await
-                .map_err(map_db)?;
+                .map_err($mapdb)?;
                 let make_default = is_default || any == 0;
                 if make_default {
-                    sqlx::query("UPDATE wallet_memberships SET is_default = 0 WHERE platform_uid = ?")
+                    ::sqlx::query("UPDATE wallet_memberships SET is_default = 0 WHERE platform_uid = ?")
                         .bind(platform_uid)
                         .execute(&mut *tx)
                         .await
-                        .map_err(map_db)?;
+                        .map_err($mapdb)?;
                 }
                 let created_at = crate::models::now_ts();
-                sqlx::query(
+                ::sqlx::query(
                     "INSERT INTO wallet_memberships (wallet_id, platform_uid, is_default, created_at) VALUES (?, ?, ?, ?)",
                 )
                 .bind(wid)
@@ -85,8 +93,8 @@ macro_rules! impl_wallet_sql {
                 .bind(created_at)
                 .execute(&mut *tx)
                 .await
-                .map_err(map_db)?;
-                tx.commit().await.map_err(map_db)?;
+                .map_err($mapdb)?;
+                tx.commit().await.map_err($mapdb)?;
                 Ok(crate::storage::WalletMembership {
                     wallet_id: wid.to_string(),
                     platform_uid: platform_uid.to_string(),
@@ -99,16 +107,16 @@ macro_rules! impl_wallet_sql {
                 &self,
                 platform_uid: &str,
             ) -> Result<Vec<crate::storage::WalletSummary>, crate::storage::StorageError> {
-                let rows = sqlx::query(
+                let rows = ::sqlx::query(
                     "SELECT wallet_id, is_default, created_at FROM wallet_memberships WHERE platform_uid = ? ORDER BY is_default DESC, wallet_id ASC",
                 )
                 .bind(platform_uid)
                 .fetch_all(&self.pool)
                 .await
-                .map_err(map_db)?;
+                .map_err($mapdb)?;
                 Ok(rows
                     .into_iter()
-                    .map(|r: <$q as sqlx::Database>::Row| Self::row_to_wallet_summary(&r))
+                    .map(|r: <$q as ::sqlx::Database>::Row| Self::row_to_wallet_summary(&r))
                     .collect())
             }
 
@@ -116,13 +124,13 @@ macro_rules! impl_wallet_sql {
                 &self,
                 platform_uid: &str,
             ) -> Result<Option<String>, crate::storage::StorageError> {
-                let v: Option<String> = sqlx::query_scalar(
+                let v: Option<String> = ::sqlx::query_scalar(
                     "SELECT wallet_id FROM wallet_memberships WHERE platform_uid = ? ORDER BY is_default DESC, created_at ASC LIMIT 1",
                 )
                 .bind(platform_uid)
                 .fetch_optional(&self.pool)
                 .await
-                .map_err(map_db)?;
+                .map_err($mapdb)?;
                 Ok(v)
             }
 
@@ -131,36 +139,36 @@ macro_rules! impl_wallet_sql {
                 platform_uid: &str,
                 wallet_id: &str,
             ) -> Result<(), crate::storage::StorageError> {
-                let mut conn = self.pool.acquire().await.map_err(map_db)?;
-                let mut tx = conn.begin().await.map_err(map_db)?;
-                let cnt: i64 = sqlx::query_scalar(
+                let mut conn = self.pool.acquire().await.map_err($mapdb)?;
+                let mut tx = conn.begin().await.map_err($mapdb)?;
+                let cnt: i64 = ::sqlx::query_scalar(
                     "SELECT COUNT(*) FROM wallet_memberships WHERE wallet_id = ? AND platform_uid = ?",
                 )
                 .bind(wallet_id)
                 .bind(platform_uid)
                 .fetch_one(&mut *tx)
                 .await
-                .map_err(map_db)?;
+                .map_err($mapdb)?;
                 if cnt == 0 {
                     return Err(crate::storage::StorageError::NotWalletHolder {
                         puid: platform_uid.into(),
                         wallet_id: wallet_id.into(),
                     });
                 }
-                sqlx::query("UPDATE wallet_memberships SET is_default = 0 WHERE platform_uid = ?")
+                ::sqlx::query("UPDATE wallet_memberships SET is_default = 0 WHERE platform_uid = ?")
                     .bind(platform_uid)
                     .execute(&mut *tx)
                     .await
-                    .map_err(map_db)?;
-                sqlx::query(
+                    .map_err($mapdb)?;
+                ::sqlx::query(
                     "UPDATE wallet_memberships SET is_default = 1 WHERE wallet_id = ? AND platform_uid = ?",
                 )
                 .bind(wallet_id)
                 .bind(platform_uid)
                 .execute(&mut *tx)
                 .await
-                .map_err(map_db)?;
-                tx.commit().await.map_err(map_db)?;
+                .map_err($mapdb)?;
+                tx.commit().await.map_err($mapdb)?;
                 Ok(())
             }
 
@@ -190,14 +198,14 @@ macro_rules! impl_wallet_sql {
                 platform_uid: &str,
                 wallet_id: &str,
             ) -> Result<bool, crate::storage::StorageError> {
-                let cnt: i64 = sqlx::query_scalar(
+                let cnt: i64 = ::sqlx::query_scalar(
                     "SELECT COUNT(*) FROM wallet_memberships WHERE wallet_id = ? AND platform_uid = ?",
                 )
                 .bind(wallet_id)
                 .bind(platform_uid)
                 .fetch_one(&self.pool)
                 .await
-                .map_err(map_db)?;
+                .map_err($mapdb)?;
                 Ok(cnt > 0)
             }
 
@@ -206,26 +214,26 @@ macro_rules! impl_wallet_sql {
                 platform_uid: &str,
                 wallet_id: &str,
             ) -> Result<crate::storage::RemoveWalletOutcome, crate::storage::StorageError> {
-                let cnt: i64 = sqlx::query_scalar(
+                let cnt: i64 = ::sqlx::query_scalar(
                     "SELECT COUNT(*) FROM wallet_memberships WHERE wallet_id = ?",
                 )
                 .bind(wallet_id)
                 .fetch_one(&self.pool)
                 .await
-                .map_err(map_db)?;
+                .map_err($mapdb)?;
                 if cnt <= 1 {
                     return Err(crate::storage::StorageError::LastWalletHolder(
                         wallet_id.to_string(),
                     ));
                 }
-                let d = sqlx::query(
+                let d = ::sqlx::query(
                     "DELETE FROM wallet_memberships WHERE wallet_id = ? AND platform_uid = ?",
                 )
                 .bind(wallet_id)
                 .bind(platform_uid)
                 .execute(&self.pool)
                 .await
-                .map_err(map_db)?
+                .map_err($mapdb)?
                 .rows_affected();
                 if d == 0 {
                     return Err(crate::storage::StorageError::NotWalletHolder {
@@ -234,30 +242,30 @@ macro_rules! impl_wallet_sql {
                     });
                 }
                 // 若删掉的是该钱包的默认持有者，把剩余里最早的一个补成默认
-                let def: i64 = sqlx::query_scalar(
+                let def: i64 = ::sqlx::query_scalar(
                     "SELECT COUNT(*) FROM wallet_memberships WHERE wallet_id = ? AND is_default = 1",
                 )
                 .bind(wallet_id)
                 .fetch_one(&self.pool)
                 .await
-                .map_err(map_db)?;
+                .map_err($mapdb)?;
                 if def == 0 {
-                    let uid: Option<String> = sqlx::query_scalar(
+                    let uid: Option<String> = ::sqlx::query_scalar(
                         "SELECT platform_uid FROM wallet_memberships WHERE wallet_id = ? ORDER BY created_at ASC LIMIT 1",
                     )
                     .bind(wallet_id)
                     .fetch_optional(&self.pool)
                     .await
-                    .map_err(map_db)?;
+                    .map_err($mapdb)?;
                     if let Some(u) = uid {
-                        sqlx::query(
+                        ::sqlx::query(
                             "UPDATE wallet_memberships SET is_default = 1 WHERE wallet_id = ? AND platform_uid = ?",
                         )
                         .bind(wallet_id)
                         .bind(&u)
                         .execute(&self.pool)
                         .await
-                        .map_err(map_db)?;
+                        .map_err($mapdb)?;
                     }
                 }
                 Ok(crate::storage::RemoveWalletOutcome {
@@ -269,13 +277,13 @@ macro_rules! impl_wallet_sql {
                 &self,
                 wallet_id: &str,
             ) -> Result<Vec<String>, crate::storage::StorageError> {
-                let rows: Vec<String> = sqlx::query_scalar(
+                let rows: Vec<String> = ::sqlx::query_scalar(
                     "SELECT platform_uid FROM wallet_memberships WHERE wallet_id = ?",
                 )
                 .bind(wallet_id)
                 .fetch_all(&self.pool)
                 .await
-                .map_err(map_db)?;
+                .map_err($mapdb)?;
                 Ok(rows)
             }
 
@@ -289,7 +297,7 @@ macro_rules! impl_wallet_sql {
                 let sql = "INSERT INTO wallet_join_requests (code, platform_uid, created_at, expires_at, claimed, responder_puid, responder_platform_id, wallet_id, username, nickname, data) VALUES (?,?,?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE platform_uid = VALUES(platform_uid), created_at = VALUES(created_at), expires_at = VALUES(expires_at), claimed = VALUES(claimed), responder_puid = VALUES(responder_puid), responder_platform_id = VALUES(responder_platform_id), wallet_id = VALUES(wallet_id), username = VALUES(username), nickname = VALUES(nickname), data = VALUES(data)";
                 #[cfg(not(feature = "mysql"))]
                 let sql = "INSERT OR REPLACE INTO wallet_join_requests (code, platform_uid, created_at, expires_at, claimed, responder_puid, responder_platform_id, wallet_id, username, nickname, data) VALUES (?,?,?,?,?,?,?,?,?,?,?)";
-                sqlx::query(sql)
+                ::sqlx::query(sql)
                     .bind(req.code)
                     .bind(req.platform_uid)
                     .bind(req.created_at)
@@ -303,7 +311,7 @@ macro_rules! impl_wallet_sql {
                     .bind(data)
                     .execute(&self.pool)
                     .await
-                    .map_err(map_db)?;
+                    .map_err($mapdb)?;
                 Ok(())
             }
 
@@ -311,13 +319,13 @@ macro_rules! impl_wallet_sql {
                 &self,
                 code: &str,
             ) -> Result<Option<crate::storage::WalletJoinRequest>, crate::storage::StorageError> {
-                let row = sqlx::query(
+                let row = ::sqlx::query(
                     "SELECT code, platform_uid, created_at, expires_at, claimed, responder_puid, responder_platform_id, wallet_id, username, nickname, data FROM wallet_join_requests WHERE code = ?",
                 )
                 .bind(code)
                 .fetch_optional(&self.pool)
                 .await
-                .map_err(map_db)?;
+                .map_err($mapdb)?;
                 Ok(match row {
                     Some(r) => Some(Self::row_to_join_request(&r)?),
                     None => None,
@@ -334,15 +342,15 @@ macro_rules! impl_wallet_sql {
                 nickname: Option<String>,
                 data: Option<serde_json::Value>,
             ) -> Result<crate::storage::WalletJoinRequest, crate::storage::StorageError> {
-                let mut conn = self.pool.acquire().await.map_err(map_db)?;
-                let mut tx = conn.begin().await.map_err(map_db)?;
-                let row = sqlx::query(
+                let mut conn = self.pool.acquire().await.map_err($mapdb)?;
+                let mut tx = conn.begin().await.map_err($mapdb)?;
+                let row = ::sqlx::query(
                     "SELECT code, platform_uid, created_at, expires_at, claimed, responder_puid, responder_platform_id, wallet_id, username, nickname, data FROM wallet_join_requests WHERE code = ?",
                 )
                 .bind(code)
                 .fetch_optional(&mut *tx)
                 .await
-                .map_err(map_db)?
+                .map_err($mapdb)?
                 .ok_or_else(|| {
                     crate::storage::StorageError::InvalidOperation(format!(
                         "join code not found: {code}"
@@ -360,7 +368,7 @@ macro_rules! impl_wallet_sql {
                     ));
                 }
                 let d = data.as_ref().map(|v| v.to_string());
-                sqlx::query(
+                ::sqlx::query(
                     "UPDATE wallet_join_requests SET claimed = 1, responder_puid = ?, responder_platform_id = ?, wallet_id = ?, username = ?, nickname = ?, data = ? WHERE code = ?",
                 )
                 .bind(rpuid)
@@ -372,8 +380,8 @@ macro_rules! impl_wallet_sql {
                 .bind(code)
                 .execute(&mut *tx)
                 .await
-                .map_err(map_db)?;
-                tx.commit().await.map_err(map_db)?;
+                .map_err($mapdb)?;
+                tx.commit().await.map_err($mapdb)?;
                 Ok(crate::storage::WalletJoinRequest {
                     claimed: true,
                     responder_puid: Some(rpuid.into()),
@@ -390,11 +398,11 @@ macro_rules! impl_wallet_sql {
                 &self,
                 now_ts: i64,
             ) -> Result<u64, crate::storage::StorageError> {
-                let d = sqlx::query("DELETE FROM wallet_join_requests WHERE expires_at < ?")
+                let d = ::sqlx::query("DELETE FROM wallet_join_requests WHERE expires_at < ?")
                     .bind(now_ts)
                     .execute(&self.pool)
                     .await
-                    .map_err(map_db)?
+                    .map_err($mapdb)?
                     .rows_affected();
                 Ok(d)
             }

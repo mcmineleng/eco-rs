@@ -1052,6 +1052,35 @@ impl Storage for SqliteStorage {
         rows.iter().map(row_to_transaction).collect()
     }
 
+    async fn push_event(&self, event: Event) -> Result<(), StorageError> {
+        let mut conn = self.pool.acquire().await.map_err(db)?;
+        insert_event(&mut conn, &event).await
+    }
+
+    async fn get_events(&self, uid: &str, since: i64) -> Result<Vec<Event>, StorageError> {
+        let rows = sqlx::query(
+            "SELECT event, data, created_at FROM events WHERE uid = ? AND created_at >= ? ORDER BY seq ASC",
+        )
+        .bind(uid)
+        .bind(since)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+
+        let mut events = Vec::with_capacity(rows.len());
+        for row in rows {
+            let event: String = row.try_get("event").map_err(db)?;
+            let data: String = row.try_get("data").map_err(db)?;
+            let created_at: i64 = row.try_get("created_at").map_err(db)?;
+            events.push(Event {
+                event,
+                data: serde_json::from_str(&data)?,
+                created_at,
+            });
+        }
+        Ok(events)
+    }
+}
 
 impl_wallet_sql_sqlite!();
 
@@ -1094,35 +1123,6 @@ impl SqliteStorage {
 }
 
 
-    async fn push_event(&self, event: Event) -> Result<(), StorageError> {
-        let mut conn = self.pool.acquire().await.map_err(db)?;
-        insert_event(&mut conn, &event).await
-    }
-
-    async fn get_events(&self, uid: &str, since: i64) -> Result<Vec<Event>, StorageError> {
-        let rows = sqlx::query(
-            "SELECT event, data, created_at FROM events WHERE uid = ? AND created_at >= ? ORDER BY seq ASC",
-        )
-        .bind(uid)
-        .bind(since)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(db)?;
-
-        let mut events = Vec::with_capacity(rows.len());
-        for row in rows {
-            let event: String = row.try_get("event").map_err(db)?;
-            let data: String = row.try_get("data").map_err(db)?;
-            let created_at: i64 = row.try_get("created_at").map_err(db)?;
-            events.push(Event {
-                event,
-                data: serde_json::from_str(&data)?,
-                created_at,
-            });
-        }
-        Ok(events)
-    }
-}
 
 #[cfg(test)]
 mod tests {

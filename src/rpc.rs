@@ -8,7 +8,7 @@ use crate::models::{
     now, Currency, CurrencyUpdate, Event, WalletJoinRequest, WalletMembership,
 };
 use crate::bind_storage::generate_join_code;
-use crate::server::{AppState, Broadcast, ClientInfo};
+use crate::server::{AppState, Broadcast};
 use crate::storage::StorageError;
 
 // Protocol version + application error codes.
@@ -687,7 +687,7 @@ async fn dispatch(
         "wallet.add" => {
             let p: WalletAddParams = parse_params(params)?;
             let (pid, puid) = resolve_actor(actor_platform.as_deref(), p.platform_id, Some(p.platform_uid))?;
-            let cfg = state.config.join.clone();
+            let cfg = state.join_cfg.clone();
             let code = generate_join_code(&cfg.code_charset, cfg.code_length);
             let now_ts = now();
             let req = WalletJoinRequest {

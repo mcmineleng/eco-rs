@@ -345,7 +345,7 @@ async fn run_server(
         }
     });
 
-    let state = AppState::new(storage, bind, auth);
+    let state = AppState::new(storage, bind, auth, cfg.join.clone());
     let signal_shutdown = shutdown_tx.clone();
     let signal_task = tokio::spawn(async move {
         server::shutdown_signal().await;

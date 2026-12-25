@@ -487,12 +487,12 @@ impl Storage for MySqlStorage {
         Self::wallet_holders(self, wallet_id).await
     }
 
-    async fn save_join_request(&self, r: WalletJoinRequest) -> Result<(), StorageError> {
-        Self::save_join_request(self, r).await
-    }
-
     async fn get_join_request(&self, code: &str) -> Result<Option<WalletJoinRequest>, StorageError> {
         Self::get_join_request(self, code).await
+    }
+
+    async fn save_join_request(&self, r: WalletJoinRequest) -> Result<(), StorageError> {
+        Self::save_join_request(self, r).await
     }
 
     async fn claim_join_request(
@@ -522,31 +522,8 @@ impl Storage for MySqlStorage {
         Self::purge_expired_join_requests(self, now_ts).await
     }
 
-    #[allow(dead_code)]
-    async fn save_join_request_legacy(&self, r: &WalletJoinRequest) -> Result<(), StorageError> {
-        sqlx::query("INSERT INTO join_requests(code,platform_uid,expires_at,claimed_by_uid,claimed_wallet_id,claimed_username,claimed_nickname,claimed_data,claimed_at) VALUES(?,?,?,?,?,?,?,?,?)")
-            .bind(&r.code).bind(&r.platform_uid).bind(fmt_ts(r.expires_at))
-            .bind(r.claimed_by.as_ref().map(|c| &c.platform_uid)).bind(r.claimed_by.as_ref().map(|c| &c.wallet_id))
-            .bind(r.claimed_by.as_ref().and_then(|c| c.username.as_ref())).bind(r.claimed_by.as_ref().and_then(|c| c.nickname.as_ref()))
-            .bind(r.claimed_by.as_ref().and_then(|c| c.data.as_ref()).map(|v| v.to_string())).bind(r.claimed_by.as_ref().map(|c| fmt_ts(c.claimed_at)))
-            .execute(&self.pool).await.map_err(|e| StorageError::Backend(e.to_string()))?;
-        Ok(())
-    }
 
-    async fn get_join_request(&self, code: &str) -> Result<Option<WalletJoinRequest>, StorageError> {
-        let row: Option<JoinReqRow> = sqlx::query_as("SELECT code,platform_uid,DATE_FORMAT(expires_at,'%Y-%m-%dT%H:%i:%s.%fZ'),claimed_by_uid,claimed_wallet_id,claimed_username,claimed_nickname,claimed_data,DATE_FORMAT(claimed_at,'%Y-%m-%dT%H:%i:%s.%fZ') FROM join_requests WHERE code=?")
-            .bind(code).fetch_optional(&self.pool).await.map_err(|e| StorageError::Backend(e.to_string()))?;
-        row.map(req_from_row).transpose()
-    }
 
-    async fn find_join_request_by_uid(&self, platform_uid: &str) -> Result<Option<WalletJoinRequest>, StorageError> {
-        let rows: Vec<JoinReqRow> = sqlx::query_as("SELECT code,platform_uid,DATE_FORMAT(expires_at,'%Y-%m-%dT%H:%i:%s.%fZ'),claimed_by_uid,claimed_wallet_id,claimed_username,claimed_nickname,claimed_data,DATE_FORMAT(claimed_at,'%Y-%m-%dT%H:%i:%s.%fZ') FROM join_requests WHERE platform_uid=? AND claimed_by_uid IS NULL ORDER BY expires_at DESC")
-            .bind(platform_uid).fetch_all(&self.pool).await.map_err(|e| StorageError::Backend(e.to_string()))?;
-        Ok(rows.into_iter().filter_map(|r| req_from_row(r).ok()).find(|r| r.expires_at > Utc::now()))
-    }
-
-    #[allow(dead_code)]
-    async fn claim_join_request_legacy(
         &self,
         code: &str,
         claim: &JoinClaim,
@@ -559,19 +536,9 @@ impl Storage for MySqlStorage {
         self.get_join_request(code).await?.ok_or(StorageError::JoinRequestNotFound)
     }
 
-    async fn delete_join_request(&self, code: &str) -> Result<(), StorageError> {
-        sqlx::query("DELETE FROM join_requests WHERE code=?").bind(code).execute(&self.pool).await.map_err(|e| StorageError::Backend(e.to_string()))?;
-        Ok(())
-    }
 
-    async fn list_join_requests(&self) -> Result<Vec<WalletJoinRequest>, StorageError> {
-        let rows: Vec<JoinReqRow> = sqlx::query_as("SELECT code,platform_uid,DATE_FORMAT(expires_at,'%Y-%m-%dT%H:%i:%s.%fZ'),claimed_by_uid,claimed_wallet_id,claimed_username,claimed_nickname,claimed_data,DATE_FORMAT(claimed_at,'%Y-%m-%dT%H:%i:%s.%fZ') FROM join_requests ORDER BY expires_at")
-            .fetch_all(&self.pool).await.map_err(|e| StorageError::Backend(e.to_string()))?;
-        rows.into_iter().map(req_from_row).collect()
-    }
 }
 
-type JoinReqRow = (String, String, String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>);
 
 fn cur_from_row((id, dn, de, sym, dec, ca, ts): (String, String, String, String, i64, String, i64)) -> Result<Currency, StorageError> {
     Ok(Currency {
@@ -585,20 +552,6 @@ fn cur_from_row((id, dn, de, sym, dec, ca, ts): (String, String, String, String,
     })
 }
 
-fn req_from_row((code, uid, exp, cu, cw, un, nn, da, ca): JoinReqRow) -> Result<WalletJoinRequest, StorageError> {
-    let claimed_by = match (cu, cw) {
-        (Some(u), Some(w)) => Some(JoinClaim {
-            platform_uid: u,
-            wallet_id: w,
-            username: un,
-            nickname: nn,
-            data: da.map(|s| serde_json::from_str(&s)).transpose()?,
-            claimed_at: ca.map(parse_ts).unwrap_or_else(Utc::now),
-        }),
-        _ => None,
-    };
-    Ok(WalletJoinRequest { code, platform_uid: uid, expires_at: parse_ts(exp), claimed_by })
-}
 
 async fn upsert_balance(tx: &mut Transaction<'_, MySql>, wid: &str, cur: &str, new: i64) -> Result<(), StorageError> {
     sqlx::query("INSERT INTO balances(wallet_id,currency,balance,created_at) VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE balance=?")
