@@ -1083,7 +1083,6 @@ impl Storage for SqliteStorage {
 }
 
 
-impl SqliteStorage {
     pub(crate) fn row_to_join_request(
         r: &sqlx::sqlite::SqliteRow,
     ) -> Result<crate::storage::WalletJoinRequest, crate::storage::StorageError> {

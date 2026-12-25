@@ -218,7 +218,6 @@ fn fmt_ts(t: DateTime<Utc>) -> String { t.format("%Y-%m-%d %H:%M:%S%.6f").to_str
 impl MySqlStorage {
     // 钱包 SQL 方法由 wallet_sql.rs 中的宏在定义模块展开生成（固有方法）。
 }
-impl MySqlStorage {
     pub(crate) fn row_to_join_request(
         r: &sqlx::mysql::MySqlRow,
     ) -> Result<crate::storage::WalletJoinRequest, crate::storage::StorageError> {
