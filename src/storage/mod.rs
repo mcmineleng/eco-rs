@@ -192,7 +192,7 @@ pub trait Storage: Send + Sync {
 /// SQL 后端钱包方法共用宏（SQLite / MySQL 占位符不同）。
 pub(crate) mod wallet_sql {
     #![allow(clippy::all)]
-    use super::*;
+    #[allow(unused_imports)] use super::*;
     include!("wallet_sql.rs");
 }
 

@@ -7,13 +7,13 @@ use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow, SqliteSynchronous,
 };
 use sqlx::{Row, SqliteConnection, SqlitePool};
-use uuid::Uuid;
+
 
 use crate::models::{
     now, Account, Currency, CurrencyUpdate, Event, LedgerOutcome, Transaction, TransferResult,
     TxType, WalletJoinRequest, WalletMembership, WalletSummary,
 };
-use crate::storage::wallet_sql::impl_wallet_sql_sqlite;
+use crate::storage::wallet_sql::impl_wallet_sql_sqlite; #[allow(unused_imports)] use __wallet_sql_entry_sqlite as _;
 use crate::storage::{
     checked_add, checked_sub, validate_non_negative_amount, validate_positive_amount,
     validate_transfer_parties, RemoveWalletOutcome, Storage, StorageError,
@@ -1082,23 +1082,11 @@ impl Storage for SqliteStorage {
     }
 }
 
-impl_wallet_sql_sqlite!();
 
 // 行映射：写具体 Row 类型，不用泛型（sqlx 的 ColumnIndex/Decode 在泛型上下文无法单态化）。
 impl SqliteStorage {
-    pub(crate) fn row_to_wallet_summary(
-        r: &sqlx::sqlite::SqliteRow,
-    ) -> crate::storage::WalletSummary {
-        crate::storage::WalletSummary {
-            wallet_id: r.try_get::<String, _>("wallet_id").unwrap_or_default(),
-            is_default: r
-                .try_get::<i64, _>("is_default")
-                .map(|v| v != 0)
-                .unwrap_or(false),
-            created_at: r.try_get::<i64, _>("created_at").unwrap_or(0),
-        }
-    }
-
+__wallet_sql_entry_sqlite!();
+}
     pub(crate) fn row_to_join_request(
         r: &sqlx::sqlite::SqliteRow,
     ) -> Result<crate::storage::WalletJoinRequest, crate::storage::StorageError> {

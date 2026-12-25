@@ -213,23 +213,12 @@ fn parse_ts(s: String) -> DateTime<Utc> {
 
 fn fmt_ts(t: DateTime<Utc>) -> String { t.format("%Y-%m-%d %H:%M:%S%.6f").to_string() }
 
-impl_wallet_sql_mysql!(MySqlStorage);
+__wallet_sql_entry_mysql!();
 
 // 行映射：写具体 Row 类型，不用泛型（sqlx 的 ColumnIndex/Decode 在泛型上下文无法单态化）。
 impl MySqlStorage {
-    pub(crate) fn row_to_wallet_summary(
-        r: &sqlx::mysql::MySqlRow,
-    ) -> crate::storage::WalletSummary {
-        crate::storage::WalletSummary {
-            wallet_id: r.try_get::<String, _>("wallet_id").unwrap_or_default(),
-            is_default: r
-                .try_get::<i64, _>("is_default")
-                .map(|v| v != 0)
-                .unwrap_or(false),
-            created_at: r.try_get::<i64, _>("created_at").unwrap_or(0),
-        }
-    }
-
+impl_wallet_sql_mysqls!();
+}
     pub(crate) fn row_to_join_request(
         r: &sqlx::mysql::MySqlRow,
     ) -> Result<crate::storage::WalletJoinRequest, crate::storage::StorageError> {

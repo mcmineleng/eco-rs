@@ -11,7 +11,7 @@
 
 macro_rules! impl_wallet_sql_sqlite {
     () => {
-        impl_wallet_sql_body!(
+        __wallet_sql_body!(
             crate::storage::sqlite::SqliteStorage,
             ::sqlx::Sqlite,
             crate::storage::sqlite::map_db
@@ -21,7 +21,7 @@ macro_rules! impl_wallet_sql_sqlite {
 
 macro_rules! impl_wallet_sql_mysql {
     () => {
-        impl_wallet_sql_body!(
+        __wallet_sql_body!(
             crate::storage::mysql::MySqlStorage,
             ::sqlx::MySql,
             crate::storage::mysql::map_db
@@ -29,7 +29,7 @@ macro_rules! impl_wallet_sql_mysql {
     };
 }
 
-macro_rules! impl_wallet_sql_body {
+macro_rules! __wallet_sql_body {
     ($t:ty, $q:ty, $mapdb:path) => {
         impl $t {
             async fn create_wallet(
