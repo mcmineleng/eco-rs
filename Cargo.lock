@@ -974,6 +974,8 @@ dependencies = [
 [[package]]
 name = "qx-locale"
 version = "0.2.0-beta.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4d735f4f2dd31eb7dc78f7d32a1af00e02868c66932336e3de7de07c83591087"
 dependencies = [
  "rmp",
  "toml",
