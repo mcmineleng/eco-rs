@@ -20,7 +20,6 @@
 //! - 自定义 fallback_order 不叠加默认层级回退, 故这里显式设 en -> 语言族兜底。
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use qx_locale::{
@@ -31,8 +30,8 @@ use qx_locale::{
 /// 固定 domain。
 pub const DOMAIN: &str = "qxeco";
 
-/// build.rs 经 `render_builtin_rs` 生成的内置表查询函数
-/// (`pub fn qx_builtin(key:&str)->Option<&'static str>`)。
+// build.rs 经 `render_builtin_rs` 生成的内置表查询函数
+// (`pub fn qx_builtin(key:&str)->Option<&'static str>`)。
 include!(concat!(env!("OUT_DIR"), "/builtin.rs"));
 
 /// 系统语言是否为 C/POSIX。新 API 下 C/POSIX 不查翻译文件, 一律走内置表。
@@ -59,7 +58,7 @@ fn locale_dirs() -> Vec<String> {
 ///   若不设, `en_US` 缺 key 时不会自动退到 `en`。
 pub fn init_i18n() {
     let dirs = locale_dirs();
-    let _ = set_locale_dir(&dirs.iter().map(|s| s.as_str()).collect::<Vec<_>>());
+    let _ = set_locale_dir(&dirs);
     let _ = set_domain(DOMAIN);
 
     let raw = get_system_locale();
@@ -82,8 +81,7 @@ pub fn init_i18n() {
             }
         }
         order.push("en".to_string());
-        let refs: Vec<&str> = order.iter().map(|s| s.as_str()).collect();
-        let _ = set_fallback_order(&refs);
+        let _ = set_fallback_order(&order);
     }
 }
 
@@ -104,7 +102,7 @@ pub fn t_vars(key: &str, vars: HashMap<String, String>) -> String {
             return s;
         }
     }
-    if let Some(v) = builtin_lookup(key) {
+    if let Some(v) = qx_builtin(key) {
         return substitute(v, &vars);
     }
     key.to_string()
