@@ -428,7 +428,7 @@ fn daemon_spawn(opts: &ServerOpts) -> Result<u32, Box<dyn std::error::Error>> {
             cmd.pre_exec(|| {
                 match rustix::process::setsid() {
                     Ok(_) => Ok(()),
-                    Err(err) if err.raw_os_error() == Some(EPERM) => {
+                    Err(err) if err.raw_os_error() == EPERM => {
                         // 受限环境: 放弃 setsid, 但不阻断启动
                         Ok(())
                     }
