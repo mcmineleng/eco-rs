@@ -163,7 +163,7 @@ fn parse_ctl(args: &[String]) -> Result<Mode, String> {
             address = Some(v.to_string());
             i += 1;
         } else if a == "--json" {
-            // 兼容保留：JSON 恒定走 stdout，故此处为 no-op（不再抑制人类输出）。
+            // 开关：置位则往 stdout 输出 JSON（默认不输出）。与 --no-human-fmt 相互独立。
             json = true;
             i += 1;
         } else if a == "--no-human-fmt" {
@@ -465,7 +465,7 @@ fn daemon_spawn(opts: &ServerOpts) -> Result<u32, Box<dyn std::error::Error>> {
 
 async fn run_ctl(
     address: Option<String>,
-    _json: bool,
+    json: bool,
     no_human_fmt: bool,
     rest: Vec<String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -478,9 +478,13 @@ async fn run_ctl(
     let token = read_token_from_default_config();
     let resp = ctl_call(&addr, token.as_deref(), Some("test-platform"), &method, params).await?;
 
-    // 双流：JSON 恒定走 stdout（机器/管道消费）；人类可读走 stderr（人眼看）。
-    // 两者走不同 fd，互不干扰，可同时存在。--no-human-fmt 关闭 stderr 人类输出。
-    println!("{}", serde_json::to_string_pretty(&resp)?);
+    // 双流 + 两个独立开关：
+    // - JSON      走 stdout，仅 --json 置位时输出（默认不出 JSON）。
+    // - 人类可读  走 stderr，默认输出；--no-human-fmt 置位则关闭。
+    // 两者互不干扰：可只要人类可读（默认）、只要 JSON（--json --no-human-fmt）、或都要（--json）。
+    if json {
+        println!("{}", serde_json::to_string_pretty(&resp)?);
+    }
     if !no_human_fmt {
         let renderer = output::Renderer::stderr();
         eprint!("{}", renderer.render_response(&resp, false));
