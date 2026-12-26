@@ -88,7 +88,8 @@ impl Renderer {
             .and_then(|c| c.as_str().map(|s| s.to_string()))
             .or_else(|| err.get("code").and_then(|c| c.as_i64().map(|n| n.to_string())))
             .unwrap_or_else(|| "-".to_string());
-        let msg = err.get("message").and_then(Value::as_str).unwrap_or(&crate::i18n::t("out.unknown_error"));
+        let fallback = crate::i18n::t("out.unknown_error");
+        let msg = err.get("message").and_then(Value::as_str).unwrap_or(fallback.as_str());
         let mut out = String::new();
         out.push_str(&format!("{} {}\n", self.red(&crate::i18n::t("out.error")), self.bold(msg)));
         out.push_str(&format!("  {} {}\n", self.dim(&crate::i18n::t("out.code")), code));
@@ -179,7 +180,8 @@ impl Renderer {
             }
         }
         let hint = crate::i18n::t("out.main_mark_hint");
-        let m = main.unwrap_or(&crate::i18n::t("out.none"));
+        let none = crate::i18n::t("out.none");
+        let m = main.unwrap_or_else(|| none.as_str());
         out.push_str(&self.dim(&format!("\n({}: {})", hint, m)));
         out.push('\n');
         out
@@ -217,7 +219,8 @@ impl Renderer {
             out.push('\n');
         }
         let hint = crate::i18n::t("out.default_mark_hint");
-        let d = default_id.unwrap_or(&crate::i18n::t("out.none"));
+        let none = crate::i18n::t("out.none");
+        let d = default_id.unwrap_or_else(|| none.as_str());
         out.push_str(&self.dim(&format!("\n({}: {})", hint, d)));
         out.push('\n');
         out
