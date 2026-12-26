@@ -109,6 +109,10 @@ pub struct JsonStorage {
     state: RwLock<JsonState>,
 }
 
+// 注：本固有 impl 块中的钱包/加入请求方法与下方 `impl Storage for JsonStorage`
+// 的同名 trait 方法共存；实际调用经 trait 分发，故这批固有方法被视为 dead_code。
+// 保留为可直接按具体类型调用的便利 API，故整块关闭 dead_code。
+#[allow(dead_code)]
 impl JsonStorage {
     pub async fn new(path: impl AsRef<Path>) -> Result<Self, StorageError> {
         let path = path.as_ref().to_path_buf();

@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::HashMap;
 
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -27,9 +27,6 @@ pub const EVENT_BALANCE_CHANGED: &str = "balance_changed";
 pub const EVENT_JOIN_REQUESTED: &str = "wallet.join_requested";
 pub const EVENT_JOIN_RESULT: &str = "wallet.add_result";
 pub const EVENT_WALLET_REMOVED: &str = "wallet.removed";
-const JOIN_CHARSET_ALNUM: &str = "ABCDEFGHJKMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
-const JOIN_CHARSET_NUM: &str = "0123456789";
-const JOIN_CHARSET_HEX: &str = "0123456789abcdef";
 pub(crate) const KNOWN_EVENTS: [&str; 4] = [
     EVENT_BALANCE_CHANGED,
     EVENT_JOIN_REQUESTED,
@@ -932,23 +929,3 @@ async fn dispatch(
     }
 }
 
-fn normalize_event_types(
-    event_types: Option<Vec<String>>,
-) -> Result<Option<HashSet<String>>, RpcError> {
-    let Some(event_types) = event_types else {
-        return Ok(None);
-    };
-    if event_types.is_empty() {
-        return Ok(None);
-    }
-    let unique: BTreeSet<String> = event_types.into_iter().collect();
-    for event_type in &unique {
-        if !KNOWN_EVENTS.contains(&event_type.as_str()) {
-            return Err(invalid_params(format!(
-                "unknown event type {event_type:?}; expected one of {:?}",
-                KNOWN_EVENTS
-            )));
-        }
-    }
-    Ok(Some(unique.into_iter().collect()))
-}

@@ -20,6 +20,8 @@ pub struct Renderer {
 
 impl Renderer {
     /// 依据 stdout 是否 TTY + 强制色环境变量决定着色。
+    /// 注：人类可读输出统一走 stderr（见 `stderr`），此构造为对称预留 API，故允许暂未使用。
+    #[allow(dead_code)]
     pub fn stdout() -> Self {
         Self::for_tty(std::io::stdout().is_terminal())
     }
