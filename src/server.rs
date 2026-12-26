@@ -707,12 +707,17 @@ async fn handle_connection<S>(
                 return Err(resp.map(|_| None));
             }
         }
-        let authorized = request
-            .headers()
-            .get(header::AUTHORIZATION)
-            .and_then(|value| value.to_str().ok())
-            .map(|value| auth.verify_authorization(value))
-            .unwrap_or(false);
+        // 配置 token 为空 => 认证关闭，放行（与 AuthManager::verify_authorization 的空 token 语义一致）
+        let authorized = if auth.is_disabled() {
+            true
+        } else {
+            request
+                .headers()
+                .get(header::AUTHORIZATION)
+                .and_then(|value| value.to_str().ok())
+                .map(|value| auth.verify_authorization(value))
+                .unwrap_or(false)
+        };
         if authorized {
             debug!(listener = %auth_listener, peer = %auth_peer, "WebSocket upgrade authenticated");
             Ok(response)

@@ -400,8 +400,12 @@ pub fn load_or_init(path: &Path) -> Result<Config, ConfigError> {
         None => Config::default(),
     };
 
-    if config.auth.token.trim().is_empty() {
-        config.auth.token = generate_token(DEFAULT_TOKEN_LENGTH);
+    // 空 token 视为「关闭认证」，不再自动生成随机 token 写回。
+    // 以前这里会自动填充，导致用户刻意清空 token 想关掉认证时，
+    // 反而被换成一个新的随机 token，ctl 永远对不上（表现为莫名 401）。
+    // 如需开启认证，显式在 config.json 里填一个非空 auth.token。
+    if config.auth.token != config.auth.token.trim() {
+        config.auth.token = config.auth.token.trim().to_string();
         dirty = true;
     }
     // 确保默认存储后端存在且配置正确

@@ -681,17 +681,37 @@ fn parse_amount(s: String) -> Result<i64, String> {
 
 /// 尝试从默认/环境变量配置里读 token, 便于 ctl 免手动传 token
 fn read_token_from_default_config() -> Option<String> {
-    let path = std::env::var("ECONOMY_CONFIG")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            let cwd = std::env::current_dir().ok()?;
-            Some(cwd.join("config").join("config.json"))
-        })?;
-    let text = std::fs::read_to_string(path).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-    v.get("auth").and_then(|a| a.get("token")).and_then(|t| t.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string())
+    // 候选路径要与服务端 load_or_init 实际使用的路径对齐。
+    // test.sh 用 `env -C test_data` 启动，服务端读的是 test_data/config.json，
+    // 而这里以前只找 config/config.json，导致「同一份配置」其实读的是两个文件，
+    // token 永远对不上（表现为莫名 401）。
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(p) = std::env::var("ECONOMY_CONFIG") {
+        if !p.trim().is_empty() {
+            candidates.push(PathBuf::from(p));
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("config.json"));
+        candidates.push(cwd.join("config").join("config.json"));
+        candidates.push(cwd.join("test_data").join("config.json"));
+        if let Some(parent) = cwd.parent() {
+            candidates.push(parent.join("config.json"));
+            candidates.push(parent.join("test_data").join("config.json"));
+        }
+    }
+    for path in candidates {
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
+        if let Some(t) = v.get("auth").and_then(|a| a.get("token")).and_then(|t| t.as_str()) {
+            if !t.trim().is_empty() {
+                return Some(t.trim().to_string());
+            }
+            // 显式空 token => 认证关闭，返回 None，ctl 就不带 Authorization 头
+            return None;
+        }
+    }
+    None
 }
 
 /// 解析 --address:

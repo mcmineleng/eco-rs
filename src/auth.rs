@@ -28,6 +28,11 @@ impl AuthManager {
         diff == 0
     }
 
+    /// 认证是否被关闭（配置 token 为空即视为关闭）。
+    pub fn is_disabled(&self) -> bool {
+        self.token.is_empty()
+    }
+
     /// Check the value of an HTTP `Authorization` header.
     pub fn verify_authorization(&self, header_value: &str) -> bool {
         // Allow empty token for testing
