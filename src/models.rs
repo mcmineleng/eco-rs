@@ -8,6 +8,11 @@ pub fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
+/// Current Unix timestamp in seconds (alias for now).
+pub fn now_ts() -> i64 {
+    now()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Currency {
     pub id: String,

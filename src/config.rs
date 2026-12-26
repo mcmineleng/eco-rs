@@ -12,8 +12,12 @@ pub const DEFAULT_TOKEN_LENGTH: usize = 48;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
-    #[serde(default)]
-    pub storage: StorageConfig,
+    /// 存储后端配置
+    #[serde(default, deserialize_with = "deserialize_storage_backends")]
+    pub storage_backends: std::collections::HashMap<String, StorageConfig>,
+    /// 默认存储后端ID
+    #[serde(default = "default_storage_id")]
+    pub storage: String,
     #[serde(default)]
     pub main_currency: Option<String>,
     #[serde(default)]
@@ -33,8 +37,12 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
+        let mut storage_backends = std::collections::HashMap::new();
+        storage_backends.insert("default".to_string(), StorageConfig::default());
+        
         Self {
-            storage: StorageConfig::default(),
+            storage_backends,
+            storage: "default".to_string(),
             main_currency: None,
             auth: AuthConfig::default(),
             server: ServerConfig {
@@ -72,18 +80,30 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
-        let kind = self.storage.kind.trim().to_ascii_lowercase();
-        if kind != "sqlite" && kind != "json" {
+        // 检查默认存储后端是否存在
+        if !self.storage_backends.contains_key(&self.storage) {
             return Err(ConfigError::Invalid(format!(
-                "storage.type must be \"sqlite\" or \"json\", got {:?}",
-                self.storage.kind
+                "storage backend '{}' not found",
+                self.storage
             )));
         }
-        if self.storage.effective_path().trim().is_empty() {
-            return Err(ConfigError::Invalid(
-                "storage.path must not be empty".to_string(),
-            ));
+        
+        // 检查所有存储后端配置
+        for (id, config) in &self.storage_backends {
+            let kind = config.kind.trim().to_ascii_lowercase();
+            if kind != "sqlite" && kind != "json" && kind != "mysql" {
+                return Err(ConfigError::Invalid(format!(
+                    "storage backend '{}': type must be \"sqlite\", \"json\" or \"mysql\", got {:?}",
+                    id, config.kind
+                )));
+            }
+            if config.effective_path().trim().is_empty() {
+                return Err(ConfigError::Invalid(
+                    format!("storage backend '{}': path must not be empty", id)
+                ));
+            }
         }
+        
         if self.effective_listeners().is_empty() {
             return Err(ConfigError::Invalid(
                 "server.listeners must contain at least one listener".to_string(),
@@ -92,6 +112,11 @@ impl Config {
         self.bind.validate()?;
         self.join.validate()?;
         Ok(())
+    }
+    
+    /// 获取默认存储后端配置
+    pub fn default_storage(&self) -> Option<&StorageConfig> {
+        self.storage_backends.get(&self.storage)
     }
 
     fn save(&self, path: &Path) -> Result<(), ConfigError> {
@@ -134,6 +159,24 @@ impl Config {
     }
 }
 
+/// 旧配置格式，用于向后兼容
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OldConfig {
+    pub storage: StorageConfig,
+    #[serde(default)]
+    pub main_currency: Option<String>,
+    #[serde(default)]
+    pub auth: AuthConfig,
+    #[serde(default)]
+    pub server: ServerConfig,
+    #[serde(default)]
+    pub bind: BindConfig,
+    #[serde(default)]
+    pub join: JoinConfig,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub listeners: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StorageConfig {
     #[serde(rename = "type", default = "default_storage_type")]
@@ -166,6 +209,39 @@ impl StorageConfig {
 
 fn default_storage_type() -> String {
     "sqlite".to_string()
+}
+
+fn default_storage_id() -> String {
+    "default".to_string()
+}
+
+fn deserialize_storage_backends<'de, D>(deserializer: D) -> Result<std::collections::HashMap<String, StorageConfig>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let map = std::collections::HashMap::<String, StorageConfig>::deserialize(deserializer)?;
+    if map.is_empty() {
+        // 如果没有配置storage_backends，尝试从旧的storage字段创建
+        let mut old_config: Option<OldConfig> = None;
+        if let Ok(text) = std::env::var("OLD_CONFIG_TEXT") {
+            if let Ok(cfg) = serde_json::from_str::<OldConfig>(&text) {
+                old_config = Some(cfg);
+            }
+        }
+        
+        if let Some(old_cfg) = old_config {
+            let mut new_map = std::collections::HashMap::new();
+            new_map.insert("default".to_string(), old_cfg.storage);
+            return Ok(new_map);
+        }
+        
+        // 如果没有旧配置，使用默认值
+        let mut default_map = std::collections::HashMap::new();
+        default_map.insert("default".to_string(), StorageConfig::default());
+        Ok(default_map)
+    } else {
+        Ok(map)
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -289,7 +365,38 @@ pub fn load_or_init(path: &Path) -> Result<Config, ConfigError> {
 
     let mut dirty = existing.is_none();
     let mut config: Config = match existing {
-        Some(text) => serde_json::from_str(&text)?,
+        Some(text) => {
+            // 尝试解析为新格式
+            match serde_json::from_str::<Config>(&text) {
+                Ok(cfg) => cfg,
+                Err(e) => {
+                    // 如果新格式失败，尝试旧格式并转换
+                    eprintln!("Failed to parse as new config: {}", e);
+                    match serde_json::from_str::<OldConfig>(&text) {
+                        Ok(old_config) => {
+                            let mut new_config = Config::default();
+                            new_config.auth = old_config.auth;
+                            new_config.main_currency = old_config.main_currency;
+                            new_config.server = old_config.server;
+                            new_config.bind = old_config.bind;
+                            new_config.join = old_config.join;
+                            new_config.listeners = old_config.listeners;
+                            
+                            // 设置存储后端
+                            new_config.storage_backends.insert("default".to_string(), old_config.storage);
+                            
+                            dirty = true;
+                            new_config
+                        }
+                        Err(_) => {
+                            // 如果两种格式都失败，使用默认配置
+                            eprintln!("Failed to parse as old config too, using default");
+                            Config::default()
+                        }
+                    }
+                }
+            }
+        }
         None => Config::default(),
     };
 
@@ -297,8 +404,15 @@ pub fn load_or_init(path: &Path) -> Result<Config, ConfigError> {
         config.auth.token = generate_token(DEFAULT_TOKEN_LENGTH);
         dirty = true;
     }
-    if config.storage.path.trim().is_empty() {
-        config.storage.path = if config.storage.kind.eq_ignore_ascii_case("json") {
+    // 确保默认存储后端存在且配置正确
+    if !config.storage_backends.contains_key(&config.storage) {
+        config.storage_backends.insert(config.storage.clone(), StorageConfig::default());
+        dirty = true;
+    }
+    
+    let default_storage = config.storage_backends.get_mut(&config.storage).unwrap();
+    if default_storage.path.trim().is_empty() {
+        default_storage.path = if default_storage.kind.eq_ignore_ascii_case("json") {
             "data/eco.json".to_string()
         } else {
             "data/eco.db".to_string()
@@ -342,7 +456,7 @@ mod tests {
         let cfg = load_or_init(&path).expect("load config");
         assert!(path.exists());
         assert_eq!(cfg.auth.token.len(), DEFAULT_TOKEN_LENGTH);
-        assert_eq!(cfg.storage.kind, "sqlite");
+        assert_eq!(cfg.default_storage().unwrap().kind, "sqlite");
         assert_eq!(cfg.bind.code_length, 8);
         assert_eq!(cfg.bind.code_ttl, 300);
         assert_eq!(cfg.bind.code_charset, "alphanumeric");
@@ -363,11 +477,11 @@ mod tests {
     fn fills_missing_token_in_existing_config() {
         let path = temp_config_path("fill-token");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, r#"{"storage":{"type":"json","path":"data/custom.json"}}"#).unwrap();
+        fs::write(&path, r#"{"storage_backends":{"default":{"type":"json","path":"data/custom.json"}},"storage":"default"}"#).unwrap();
 
         let cfg = load_or_init(&path).expect("load config");
         assert!(!cfg.auth.token.is_empty());
-        assert_eq!(cfg.storage.kind, "json");
+        assert_eq!(cfg.default_storage().unwrap().kind, "json");
         assert_eq!(cfg.bind.code_ttl, 300);
 
         let saved: Config = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();

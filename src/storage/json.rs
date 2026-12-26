@@ -1036,6 +1036,316 @@ impl Storage for JsonStorage {
             .map(|stored| stored.event.clone())
             .collect())
     }
+
+    // === Wallet（钱包持有关系）===
+    async fn create_wallet(
+        &self,
+        wallet_id: Option<&str>,
+        platform_uid: &str,
+        is_default: bool,
+    ) -> Result<WalletMembership, StorageError> {
+        let mut guard = self.state.write().await;
+        let mut next = guard.clone();
+        
+        let wid = match wallet_id {
+            Some(v) if !v.trim().is_empty() => v.trim().to_string(),
+            _ => {
+                let mut attempts = 0;
+                loop {
+                    let wid = format!("w_{}", uuid::Uuid::new_v4().as_simple());
+                    if !next.wallets.contains_key(&wid) {
+                        break wid;
+                    }
+                    attempts += 1;
+                    if attempts > 100 {
+                        return Err(StorageError::Backend("failed to generate unique wallet id".to_string()));
+                    }
+                }
+            },
+        };
+        
+        if next.wallets.contains_key(&wid) && next.wallets[&wid].contains_key(platform_uid) {
+            return Err(StorageError::WalletExists(wid.clone()));
+        }
+        
+        let any = next.holders.contains_key(platform_uid);
+        let make_default = is_default || !any;
+        
+        // Add to wallets
+        next.wallets.entry(wid.clone()).or_default().insert(platform_uid.to_string(), make_default);
+        
+        // Add to holders (reverse index)
+        next.holders.entry(platform_uid.to_string()).or_default().insert(wid.clone(), make_default);
+        
+        // If this is the first wallet for this platform or should be default, make it default
+        if make_default {
+            // Remove default status from other wallets for this platform
+            if let Some(platform_wallets) = next.holders.get_mut(platform_uid) {
+                for (wallet_id, _) in platform_wallets.iter_mut() {
+                    if let Some(wallet_platforms) = next.wallets.get_mut(wallet_id) {
+                        wallet_platforms.insert(platform_uid.to_string(), false);
+                    }
+                }
+            }
+        }
+        
+        let created_at = crate::models::now_ts();
+        
+        persist_state(&self.path, &next).await?;
+        *guard = next;
+        
+        Ok(WalletMembership {
+            wallet_id: wid,
+            platform_uid: platform_uid.to_string(),
+            is_default: make_default,
+            created_at,
+        })
+    }
+
+    async fn list_wallets(&self, platform_uid: &str) -> Result<Vec<WalletSummary>, StorageError> {
+        let state = self.state.read().await;
+        let mut wallets = Vec::new();
+        
+        if let Some(platform_wallets) = state.holders.get(platform_uid) {
+            for (wallet_id, is_default) in platform_wallets {
+                wallets.push(WalletSummary {
+                    wallet_id: wallet_id.clone(),
+                    is_default: *is_default,
+                    created_at: 0, // We don't store creation time in JSON version
+                });
+            }
+        }
+        
+        // Sort by is_default (desc) and wallet_id (asc)
+        wallets.sort_by(|a, b| {
+            if a.is_default != b.is_default {
+                b.is_default.cmp(&a.is_default)
+            } else {
+                a.wallet_id.cmp(&b.wallet_id)
+            }
+        });
+        
+        Ok(wallets)
+    }
+
+    async fn get_default_wallet(&self, platform_uid: &str) -> Result<Option<String>, StorageError> {
+        let state = self.state.read().await;
+        
+        if let Some(platform_wallets) = state.holders.get(platform_uid) {
+            for (wallet_id, is_default) in platform_wallets {
+                if *is_default {
+                    return Ok(Some(wallet_id.clone()));
+                }
+            }
+        }
+        
+        Ok(None)
+    }
+
+    async fn set_default_wallet(
+        &self,
+        platform_uid: &str,
+        wallet_id: &str,
+    ) -> Result<(), StorageError> {
+        let mut guard = self.state.write().await;
+        let mut next = guard.clone();
+        
+        // Check if the platform holds this wallet
+        if !next.holders.contains_key(platform_uid) 
+            || !next.holders[platform_uid].contains_key(wallet_id) {
+            return Err(StorageError::NotWalletHolder {
+                puid: platform_uid.into(),
+                wallet_id: wallet_id.into(),
+            });
+        }
+        
+        // Remove default status from all other wallets for this platform
+        if let Some(platform_wallets) = next.holders.get_mut(platform_uid) {
+            for (wid, _) in platform_wallets.iter_mut() {
+                if let Some(wallet_platforms) = next.wallets.get_mut(wid) {
+                    wallet_platforms.insert(platform_uid.to_string(), false);
+                }
+            }
+        }
+        
+        // Set the new default wallet
+        if let Some(wallet_platforms) = next.wallets.get_mut(wallet_id) {
+            wallet_platforms.insert(platform_uid.to_string(), true);
+        }
+        if let Some(platform_wallets) = next.holders.get_mut(platform_uid) {
+            platform_wallets.insert(wallet_id.to_string(), true);
+        }
+        
+        persist_state(&self.path, &next).await?;
+        *guard = next;
+        
+        Ok(())
+    }
+
+    async fn holds_wallet(&self, platform_uid: &str, wallet_id: &str) -> Result<bool, StorageError> {
+        let state = self.state.read().await;
+        Ok(state.holders.get(platform_uid)
+            .map(|wallets| wallets.contains_key(wallet_id))
+            .unwrap_or(false))
+    }
+
+    async fn remove_wallet(
+        &self,
+        platform_uid: &str,
+        wallet_id: &str,
+    ) -> Result<RemoveWalletOutcome, StorageError> {
+        let mut guard = self.state.write().await;
+        let mut next = guard.clone();
+        
+        // Count total holders for this wallet
+        let mut total_holders = 0;
+        if let Some(wallet_platforms) = next.wallets.get(wallet_id) {
+            total_holders = wallet_platforms.len();
+        }
+        
+        if total_holders <= 1 {
+            return Err(StorageError::LastWalletHolder(wallet_id.to_string()));
+        }
+        
+        // Remove from wallets
+        if let Some(wallet_platforms) = next.wallets.get_mut(wallet_id) {
+            wallet_platforms.remove(platform_uid);
+            if wallet_platforms.is_empty() {
+                next.wallets.remove(wallet_id);
+            }
+        }
+        
+        // Remove from holders
+        if let Some(platform_wallets) = next.holders.get_mut(platform_uid) {
+            platform_wallets.remove(wallet_id);
+            if platform_wallets.is_empty() {
+                next.holders.remove(platform_uid);
+            }
+        }
+        
+        // If this was the default wallet, make the earliest remaining wallet default
+        if let Some(wallet_platforms) = next.wallets.get(wallet_id) {
+            if let Some(was_default) = wallet_platforms.get(platform_uid) {
+                if *was_default {
+                    // Find the earliest remaining wallet for this platform
+                    let new_default_id = if let Some(platform_wallets) = next.holders.get(platform_uid) {
+                        platform_wallets.iter().next().map(|(id, _)| id.clone())
+                    } else {
+                        None
+                    };
+                    
+                    if let Some(new_default_id) = new_default_id {
+                        // Set the new default
+                        if let Some(wallet_platforms) = next.wallets.get_mut(&new_default_id) {
+                            wallet_platforms.insert(platform_uid.to_string(), true);
+                        }
+                        if let Some(platform_wallets) = next.holders.get_mut(platform_uid) {
+                            platform_wallets.insert(new_default_id, true);
+                        }
+                    }
+                }
+            }
+        }
+        
+        persist_state(&self.path, &next).await?;
+        *guard = next;
+        
+        Ok(RemoveWalletOutcome {
+            has_other_holders: total_holders > 1,
+        })
+    }
+
+    async fn wallet_holders(&self, wallet_id: &str) -> Result<Vec<String>, StorageError> {
+        let state = self.state.read().await;
+        let mut holders = Vec::new();
+        
+        if let Some(wallet_platforms) = state.wallets.get(wallet_id) {
+            for (platform_uid, _) in wallet_platforms {
+                holders.push(platform_uid.clone());
+            }
+        }
+        
+        Ok(holders)
+    }
+
+    // === Wallet join request（加入请求）===
+    async fn save_join_request(&self, req: WalletJoinRequest) -> Result<(), StorageError> {
+        let mut guard = self.state.write().await;
+        let mut next = guard.clone();
+        
+        next.join_requests.insert(req.code.clone(), req);
+        
+        persist_state(&self.path, &next).await?;
+        *guard = next;
+        
+        Ok(())
+    }
+
+    async fn get_join_request(&self, code: &str) -> Result<Option<WalletJoinRequest>, StorageError> {
+        let state = self.state.read().await;
+        Ok(state.join_requests.get(code).cloned())
+    }
+
+    async fn claim_join_request(
+        &self,
+        code: &str,
+        responder_puid: &str,
+        responder_platform_id: &str,
+        wallet_id: &str,
+        username: Option<String>,
+        nickname: Option<String>,
+        data: Option<Value>,
+    ) -> Result<WalletJoinRequest, StorageError> {
+        let mut guard = self.state.write().await;
+        let mut next = guard.clone();
+        
+        let mut req = match next.join_requests.remove(code) {
+            Some(req) => req,
+            None => return Err(StorageError::InvalidOperation(format!("join code not found: {code}"))),
+        };
+        
+        if req.claimed {
+            return Err(StorageError::InvalidOperation("join request already claimed".into()));
+        }
+        
+        if req.expires_at < crate::models::now_ts() {
+            return Err(StorageError::InvalidOperation("join code expired".into()));
+        }
+        
+        // Update the request with claim information
+        req.claimed = true;
+        req.responder_puid = Some(responder_puid.to_string());
+        req.responder_platform_id = Some(responder_platform_id.to_string());
+        req.wallet_id = Some(wallet_id.to_string());
+        req.username = username;
+        req.nickname = nickname;
+        req.data = data;
+        
+        // Put it back
+        next.join_requests.insert(code.to_string(), req.clone());
+        
+        persist_state(&self.path, &next).await?;
+        *guard = next;
+        
+        Ok(req)
+    }
+
+    async fn purge_expired_join_requests(&self, now_ts: i64) -> Result<u64, StorageError> {
+        let mut guard = self.state.write().await;
+        let mut next = guard.clone();
+        
+        let initial_count = next.join_requests.len();
+        next.join_requests.retain(|_, req| req.expires_at >= now_ts);
+        
+        let purged_count = initial_count - next.join_requests.len();
+        
+        if purged_count > 0 {
+            persist_state(&self.path, &next).await?;
+            *guard = next;
+        }
+        
+        Ok(purged_count as u64)
+    }
 }
 
 #[cfg(test)]

@@ -314,9 +314,10 @@ async fn run_server(
     tokio::fs::create_dir_all("/run/qxeco").await.ok();
 
     let listener_specs = server::parse_listener_specs(&cfg.effective_listeners())?;
-    let storage_path = cfg.storage.effective_path();
-    info!(storage = %cfg.storage.kind, path = %storage_path, "creating storage backend");
-    let storage = storage::create_storage(&cfg.storage.kind, storage_path).await?;
+    let default_storage = cfg.default_storage().ok_or("no default storage configured")?;
+    let storage_path = default_storage.effective_path();
+    info!(storage = %default_storage.kind, path = %storage_path, "creating storage backend");
+    let storage = storage::create_storage(&default_storage.kind, storage_path).await?;
     if let Some(main_currency) = cfg.main_currency.as_deref() {
         if !main_currency.trim().is_empty() {
             storage.set_main_currency(main_currency).await?;
@@ -443,7 +444,7 @@ async fn run_ctl(
     let addr = address.unwrap_or_else(|| DEFAULT_CTL_SOCK.to_string());
     let (method, params) = build_request(&rest)?;
     let token = read_token_from_default_config();
-    let resp = ctl_call(&addr, token.as_deref(), &method, params).await?;
+    let resp = ctl_call(&addr, token.as_deref(), Some("test-platform"), &method, params).await?;
 
     // 双流：JSON 恒定走 stdout（机器/管道消费）；人类可读走 stderr（人眼看）。
     // 两者走不同 fd，互不干扰，可同时存在。--no-human-fmt 关闭 stderr 人类输出。
@@ -505,8 +506,8 @@ fn build_request(args: &[String]) -> Result<(String, serde_json::Value), String>
         "burn" => Ok(("burn".into(), json!({"wallet_id": need(rest, 0, "wid")?, "amount": parse_amount(need(rest, 1, "amount")?)?, "currency": opt(rest, 2)}))),
         "transfer" => Ok(("transfer".into(), json!({"wallet_id": need(rest, 0, "wid")?, "to": need(rest, 1, "to")?, "amount": parse_amount(need(rest, 2, "amount")?)?, "currency": opt(rest, 3)}))),
         "tx" => Ok(("transaction.list".into(), json!({"wallet_id": need(rest, 0, "wallet_id")?, "currency": opt(rest, 1), "limit": opt(rest, 2).and_then(|x| x.parse::<i64>().ok())}))),
-        "subscribe" => Ok(("wallet.subscribe".into(), json!({"wallet_id": need(rest, 0, "wallet_id")?, "event_types": rest.get(1..).map(|v| v.to_vec())})),
-        "unsubscribe" => Ok(("wallet.unsubscribe".into(), json!({"wallet_id": need(rest, 0, "wallet_id")?})),
+        "subscribe" => Ok(("wallet.subscribe".into(), json!({"wallet_id": need(rest, 0, "wallet_id")?, "event_types": rest.get(1..).map(|v| v.to_vec())}))),
+        "unsubscribe" => Ok(("wallet.unsubscribe".into(), json!({"wallet_id": need(rest, 0, "wallet_id")?}))),
         "bind" => {
             let (sub, r) = rest.split_first().ok_or_else(|| t("ctl.bind_need_sub"))?;
             match sub.as_str() {
@@ -575,6 +576,7 @@ fn resolve_target(addr: &str) -> Result<server::ClientTarget, String> {
 async fn ctl_call(
     address: &str,
     token: Option<&str>,
+    platform_id: Option<&str>,
     action: &str,
     data: serde_json::Value,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
@@ -586,7 +588,7 @@ async fn ctl_call(
         "data": data,
         "id": id,
     });
-    let resp = server::client_request(target, token, &req.to_string())
+    let resp = server::client_request(target, token, platform_id, &req.to_string())
         .await
         .map_err(|e| -> Box<dyn std::error::Error> { e.to_string().into() })?;
     Ok(resp)

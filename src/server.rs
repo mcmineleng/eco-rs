@@ -702,9 +702,9 @@ async fn handle_connection<S>(
             Ok(value) => *platform_slot_for_callback.lock().unwrap_or_else(|e| e.into_inner()) = value,
             Err(status) => {
                 warn!(listener = %auth_listener, peer = %auth_peer, header = PLATFORM_ID_HEADER, "WebSocket upgrade rejected: platform id missing or invalid");
-                let mut resp: Response<Option<String>> = response.map(|_| None);
+                let mut resp: Response = response.map(|_| ());
                 *resp.status_mut() = status;
-                return Err(resp);
+                return Err(resp.map(|_| None));
             }
         }
         let authorized = request
@@ -1024,9 +1024,11 @@ pub enum ClientTarget {
 
 /// 以客户端身份连接服务端, 发送一条已序列化好的请求文本, 等待并返回响应文本(解析为 JSON)。
 /// `token` 为 Some 时带上 `Authorization: Bearer <token>` 头; 空 token 不带头(服务端允许空 token)。
+/// `platform_id` 用于设置 `X-Platform-Id` 头。
 pub async fn client_request(
     target: ClientTarget,
     token: Option<&str>,
+    platform_id: Option<&str>,
     request_text: &str,
 ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
     match target {
@@ -1036,6 +1038,10 @@ pub async fn client_request(
             if let Some(t) = token.filter(|s| !s.is_empty()) {
                 let hv = format!("Bearer {t}").parse().map_err(|_| "无效的 token")?;
                 req.headers_mut().insert(header::AUTHORIZATION, hv);
+            }
+            if let Some(pid) = platform_id.filter(|s| !s.is_empty()) {
+                let hv = HeaderValue::from_str(pid).map_err(|_| "无效的 platform id")?;
+                req.headers_mut().insert(PLATFORM_ID_HEADER, hv);
             }
             let (ws, _) = connect_async(req).await?;
             let (mut sink, mut incoming) = ws.split();
@@ -1049,6 +1055,10 @@ pub async fn client_request(
                 let hv = format!("Bearer {t}").parse().map_err(|_| "无效的 token")?;
                 req.headers_mut().insert(header::AUTHORIZATION, hv);
             }
+            if let Some(pid) = platform_id.filter(|s| !s.is_empty()) {
+                let hv = HeaderValue::from_str(pid).map_err(|_| "无效的 platform id")?;
+                req.headers_mut().insert(PLATFORM_ID_HEADER, hv);
+            }
             let (ws, _) = client_async(req, sock).await?;
             let (mut sink, mut incoming) = ws.split();
             sink.send(Message::Text(request_text.to_string())).await?;
@@ -1061,6 +1071,10 @@ pub async fn client_request(
                 if let Some(t) = token.filter(|s| !s.is_empty()) {
                     let hv = format!("Bearer {t}").parse().map_err(|_| "无效的 token")?;
                     req.headers_mut().insert(header::AUTHORIZATION, hv);
+                }
+                if let Some(pid) = platform_id.filter(|s| !s.is_empty()) {
+                    let hv = HeaderValue::from_str(pid).map_err(|_| "无效的 platform id")?;
+                    req.headers_mut().insert(PLATFORM_ID_HEADER, hv);
                 }
                 match connected_stream_from_fd(fd)? {
                     FdStream::Tcp(s) => {
