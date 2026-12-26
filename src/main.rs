@@ -103,10 +103,11 @@ impl Mode {
             let a = args[idx].as_str();
             if a == "--kill-server" {
                 // --kill-server [<flag>]  空格分隔; 带 flag 精确杀, 不带则自动(仅一个杀/多个列表/零个提示)
-                idx += 1;
-                let flag = if idx < args.len() && !args[idx].starts_with('-') {
-                    let v = args[idx].clone();
-                    idx += 1;
+                // 注意: 本分支直接 return, 不要再写 idx += 1(写了也读不到, 触发 unused_assignments 警告)
+                let mut j = idx + 1;
+                let flag = if j < args.len() && !args[j].starts_with('-') {
+                    let v = args[j].clone();
+                    j += 1;
                     if v.trim().is_empty() { None } else { Some(v) }
                 } else {
                     None
@@ -520,12 +521,14 @@ fn find_start_flagged() -> Vec<(u32, String)> {
             continue;
         }
         let cmd = proc_.cmd();
+        // sysinfo 0.32 的 cmd() 返回 &[OsString], OsString 没有 strip_prefix。
+        // 先转 &str 再做前缀匹配; 非 UTF-8 参数跳过(flag 恒为 ASCII, 不影响识别)。
+        let args: Vec<&str> = cmd.iter().filter_map(|a| a.to_str()).collect();
         // 必须是服务端进程: argv 里含 --server / --start-server
-        let is_server = cmd.iter().any(|a| a == "--server" || a == "--start-server");
-        if !is_server {
+        if !args.iter().any(|&a| a == "--server" || a == "--start-server") {
             continue;
         }
-        if let Some(flag) = cmd.iter().find_map(|a| a.strip_prefix(START_FLAG_PREFIX)) {
+        if let Some(flag) = args.iter().find_map(|a| a.strip_prefix(START_FLAG_PREFIX)) {
             if !flag.is_empty() {
                 out.push((pid.as_u32(), flag.to_string()));
             }
