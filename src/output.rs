@@ -9,7 +9,7 @@
 //!   也就是说：重定向到文件仍是同样的友好文本，只是没有颜色控制码。
 
 use serde_json::Value;
-use std::io::IsTerminal;
+use std::io::IsTerminal as _;
 
 /// 强制着色的环境变量（任一存在且非 "0"/"" 即强制有色）。
 const FORCE_COLOR_VARS: &[&str] = &["COLOR_FORCE", "FORCE_COLOR", "MAKE_TERMERR", "MAKE_TERMOUT"];
@@ -19,13 +19,6 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    /// 依据 stdout 是否 TTY + 强制色环境变量决定着色。
-    /// 注：人类可读输出统一走 stderr（见 `stderr`），此构造为对称预留 API，故允许暂未使用。
-    #[allow(dead_code)]
-    pub fn stdout() -> Self {
-        Self::for_tty(std::io::stdout().is_terminal())
-    }
-
     /// 依据 stderr 是否 TTY + 强制色环境变量决定着色。
     /// 人类可读输出走 stderr，故颜色应看 stderr 是否为终端。
     pub fn stderr() -> Self {

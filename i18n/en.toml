@@ -135,3 +135,8 @@
 "out.field.is_default" = "is_default"
 "out.field.created_at" = "created_at"
 "out.field.expires_at" = "expires_at"
+"server.kill_not_found" = "qxeco: no background server with start-flag '${var:flag}' (nothing to do)"
+"server.killed" = "qxeco: killed ${var:n} server process(es) with start-flag '${var:flag}'"
+"server.kill_failed" = "qxeco: failed to kill pid ${var:pid}"
+"server.kill_none" = "qxeco: no start-flagged background server found (systemd/manual ones are left untouched)"
+"server.kill_multi" = "qxeco: multiple start-flagged servers found, specify one:\n${var:list}"

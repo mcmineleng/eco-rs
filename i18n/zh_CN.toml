@@ -140,3 +140,8 @@
 "out.field.is_default" = "是否默认"
 "out.field.created_at" = "创建时间"
 "out.field.expires_at" = "过期时间"
+"server.kill_not_found" = "qxeco: 没有带 start-flag '${var:flag}' 的后台服务 (无需处理)"
+"server.killed" = "qxeco: 已杀掉 ${var:n} 个带 start-flag '${var:flag}' 的服务进程"
+"server.kill_failed" = "qxeco: 未能杀掉 pid ${var:pid}"
+"server.kill_none" = "qxeco: 未发现带启动标记的后台服务 (systemd/手动启动的不会被处理)"
+"server.kill_multi" = "qxeco: 存在多个带启动标记的服务, 请指定其一:\n${var:list}"

@@ -35,6 +35,7 @@ async fn main() {
         }
         Ok(Mode::Server { opts }) => run_server(opts, false).await,
         Ok(Mode::StartServer { opts }) => run_server(opts, true).await,
+        Ok(Mode::KillServer { flag }) => run_kill_server(flag),
         Ok(Mode::Ctl { address, json, no_human_fmt, rest }) => run_ctl(address, json, no_human_fmt, rest).await,
         Err(msg) => {
             eprintln!("qxeco: {msg}");
@@ -76,6 +77,7 @@ enum Mode {
     Help,
     Server { opts: ServerOpts },
     StartServer { opts: ServerOpts },
+    KillServer { flag: Option<String> },
     Ctl { address: Option<String>, json: bool, no_human_fmt: bool, rest: Vec<String> },
 }
 
@@ -83,6 +85,8 @@ enum Mode {
 struct ServerOpts {
     config_path: Option<PathBuf>,
     overrides: Vec<(String, String)>,
+    /// --start-server [flag] 的启动标记; 注入后台子进程 cmdline 供 --kill-server 精确匹配。
+    start_flag: Option<String>,
 }
 
 impl Mode {
@@ -97,10 +101,29 @@ impl Mode {
         let mut idx = 0;
         while idx < args.len() {
             let a = args[idx].as_str();
-            if a == "--server" || a == "--start-server" {
+            if a == "--kill-server" {
+                // --kill-server [<flag>]  空格分隔; 带 flag 精确杀, 不带则自动(仅一个杀/多个列表/零个提示)
+                idx += 1;
+                let flag = if idx < args.len() && !args[idx].starts_with('-') {
+                    let v = args[idx].clone();
+                    idx += 1;
+                    if v.trim().is_empty() { None } else { Some(v) }
+                } else {
+                    None
+                };
+                return Ok(Mode::KillServer { flag });
+            } else if a == "--server" || a == "--start-server" {
                 let start_server = a == "--start-server";
                 let mut opts = ServerOpts::default();
                 idx += 1;
+                // --start-server [<flag>]: 紧跟的非选项 token 作为自定义启动标记(不校验格式)
+                if start_server && idx < args.len() && !args[idx].starts_with('-') {
+                    let v = args[idx].clone();
+                    if !v.trim().is_empty() {
+                        opts.start_flag = Some(v);
+                        idx += 1;
+                    }
+                }
                 // --config / --config=<path> / --config-<key>=<val> 只认紧跟在后面的
                 while idx < args.len() {
                     let cur = args[idx].as_str();
@@ -308,6 +331,12 @@ async fn run_server(
     let cfg = resolved.cfg;
 
     if daemonize {
+        // 未显式给 flag 时自动生成: YYYY:MM:DDTHH:mm:ss+<pid>(不校验格式, 仅保证唯一可读)
+        let opts = if opts.start_flag.is_none() {
+            ServerOpts { start_flag: Some(gen_start_flag()), ..opts }
+        } else {
+            opts
+        };
         let pid = daemon_spawn(&opts)?;
         // 父进程: 已派生出孤儿进程, 直接退出
         println!(
@@ -409,6 +438,11 @@ fn daemon_spawn(opts: &ServerOpts) -> Result<u32, Box<dyn std::error::Error>> {
     for (k, v) in &opts.overrides {
         cmd.arg(format!("--config-{}={}", k, v));
     }
+    // 注入启动标记: 后台子进程带 --start-flag=<flag>, 供 --kill-server 精确识别。
+    // 子进程跑 --server(非 --start-server), 不会再生成新 flag, 只沿用此注入值。
+    if let Some(ref f) = opts.start_flag {
+        cmd.arg(format!("--start-flag={}", f));
+    }
     // 标准IO 全部丢弃: Stdio::null() 在 Unix 走 /dev/null, Windows 走 NUL
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     if let Ok(cwd) = std::env::current_dir() {
@@ -459,6 +493,109 @@ fn daemon_spawn(opts: &ServerOpts) -> Result<u32, Box<dyn std::error::Error>> {
 
     let child = cmd.spawn()?;
     Ok(child.id())
+}
+
+// ---------------- 启动标记 / 关停 ----------------
+
+const START_FLAG_PREFIX: &str = "--start-flag=";
+
+/// 自动生成启动标记: YYYY:MM:DDTHH:mm:ss+<pid>。仅用于唯一标识本次后台启动, 不校验格式。
+fn gen_start_flag() -> String {
+    use chrono::Local;
+    let ts = Local::now().format("%Y:%m:%dT%H:%M:%S");
+    format!("{}+{}", ts, std::process::id())
+}
+
+/// 枚举当前机器上带 --start-flag= 的 qxeco 服务端进程。
+/// 只认: exe 名含 "qxeco" 且 argv 含 "--server"(前台/后台服务端) 且 argv 含 --start-flag=<flag>。
+/// 返回 (pid, flag)。systemd/手动启动(无 --start-flag) 的一律忽略, 不会被误杀。
+fn find_start_flagged() -> Vec<(u32, String)> {
+    use sysinfo::{ProcessesToUpdate, System};
+    let mut sys = System::new();
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+    let mut out = Vec::new();
+    for (pid, proc_) in sys.processes() {
+        let name = proc_.name().to_string_lossy();
+        if !name.contains("qxeco") {
+            continue;
+        }
+        let cmd = proc_.cmd();
+        // 必须是服务端进程: argv 里含 --server / --start-server
+        let is_server = cmd.iter().any(|a| a == "--server" || a == "--start-server");
+        if !is_server {
+            continue;
+        }
+        if let Some(flag) = cmd.iter().find_map(|a| a.strip_prefix(START_FLAG_PREFIX)) {
+            if !flag.is_empty() {
+                out.push((pid.as_u32(), flag.to_string()));
+            }
+        }
+    }
+    out
+}
+
+/// 按 pid 杀进程。sysinfo 0.32: Process::kill() -> bool (SIGKILL/TerminateProcess 强杀)。
+fn kill_pid(pid: u32) -> bool {
+    use sysinfo::{Pid, ProcessesToUpdate, System};
+    let mut sys = System::new();
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+    sys.process(Pid::from_u32(pid)).map(|p| p.kill()).unwrap_or(false)
+}
+
+/// --kill-server [<flag>] 处理。所有“正常”路径退出码均为 0(含未找到/多实例), 不用 1。
+fn run_kill_server(flag: Option<String>) -> Result<(), Box<dyn std::error::Error>> {
+    let found = find_start_flagged();
+    if let Some(want) = flag {
+        // 精确模式: 杀指定 flag 的进程; 找不到也当成功(幂等), 退出码 0
+        let hits: Vec<_> = found.iter().filter(|(_, f)| f == &want).collect();
+        if hits.is_empty() {
+            eprintln!("{}", t_vars("server.kill_not_found", kv("flag", want)));
+            return Ok(());
+        }
+        let mut killed = 0;
+        for (pid, _) in hits {
+            if kill_pid(*pid) {
+                killed += 1;
+            }
+        }
+        eprintln!("{}", t_vars("server.killed", {
+            let mut m = HashMap::new();
+            m.insert("flag".to_string(), want);
+            m.insert("n".to_string(), killed.to_string());
+            m
+        }));
+        return Ok(());
+    }
+    // 无 flag: 自动模式
+    match found.len() {
+        0 => {
+            eprintln!("{}", t("server.kill_none"));
+            Ok(())
+        }
+        1 => {
+            let (pid, f) = &found[0];
+            if kill_pid(*pid) {
+                eprintln!("{}", t_vars("server.killed", {
+                    let mut m = HashMap::new();
+                    m.insert("flag".to_string(), f.clone());
+                    m.insert("n".to_string(), "1".to_string());
+                    m
+                }));
+            } else {
+                eprintln!("{}", t_vars("server.kill_failed", kv("pid", pid.to_string())));
+            }
+            Ok(())
+        }
+        _ => {
+            // 多实例: 打印列表, 提示用 --kill-server <flag>, 退出码 0(不是 1)
+            let mut list = String::new();
+            for (pid, f) in &found {
+                list.push_str(&format!("  pid {}  --kill-server {}\n", pid, f));
+            }
+            eprintln!("{}", t_vars("server.kill_multi", kv("list", list)));
+            Ok(())
+        }
+    }
 }
 
 // ---------------- 控制客户端 ----------------

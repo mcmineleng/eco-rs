@@ -48,6 +48,9 @@ qx-locale = "=0.2.0-beta.1"
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "0.38", features = ["process"] }
 
+# --kill-server / --start-server: 跨平台枚举进程 cmdline (Linux procfs / macOS sysctl / Windows NtQuery)
+sysinfo = "0.32"
+
 # build.rs 依赖: 编码 locale + 读 [package.metadata.qxeco.i18n]
 [build-dependencies]
 qx-locale = "=0.2.0-beta.1"
