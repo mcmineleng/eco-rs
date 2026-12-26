@@ -503,7 +503,7 @@ fn build_request(args: &[String]) -> Result<(String, serde_json::Value), String>
             Ok((method, data))
         }
         "currency" => {
-            let (sub, _r) = rest.split_first().ok_or_else(|| t("ctl.currency_need_sub"))?;
+            let (sub, r) = rest.split_first().ok_or_else(|| t("ctl.currency_need_sub"))?;
             match sub.as_str() {
                 "list" => Ok(("currency.list".into(), json!({}))),
                 "get" => Ok(("currency.get".into(), json!({"id": need(r, 0, "id")?}))),
@@ -669,7 +669,7 @@ fn build_request(args: &[String]) -> Result<(String, serde_json::Value), String>
         "subscribe" => Ok(("wallet.subscribe".into(), json!({"wallet_id": need(rest, 0, "wallet_id")?, "event_types": rest.get(1..).map(|v| v.to_vec())}))),
         "unsubscribe" => Ok(("wallet.unsubscribe".into(), json!({"wallet_id": need(rest, 0, "wallet_id")?}))),
         "bind" => {
-            let (sub, r) = rest.split_first().ok_or_else(|| t("ctl.bind_need_sub"))?;
+            let (sub, _r) = rest.split_first().ok_or_else(|| t("ctl.bind_need_sub"))?;
             match sub.as_str() {
                 other => Err(t_vars("err.unknown_subcommand", kv("cmd", format!("bind {other}")))),
             }
