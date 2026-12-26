@@ -148,12 +148,18 @@ fn generate_builtin_rs(paths: &[&str]) -> String {
     }
     let refs: Vec<&str> = srcs.iter().map(|s| s.as_str()).collect();
     match qx_locale::encode_locale(&refs) {
-        Ok(res) => qx_locale::render_builtin_rs(&res.builtin, "qx_builtin"),
+        Ok(res) => sanitize_builtin_rs(qx_locale::render_builtin_rs(&res.builtin, "qx_builtin")),
         Err(e) => {
             eprintln!("[build.rs] warn: 内置表编码失败, 退化为空表: {e}");
             "pub fn qx_builtin(_key: &str) -> Option<&'static str> { None }\n".to_string()
         }
     }
+}
+
+/// qx-locale 生成的源码带 inner attribute (`#![allow(...)]`),
+/// 被 include! 进函数作用域后非法, 这里降级为 outer attribute。
+fn sanitize_builtin_rs(src: String) -> String {
+    src.replace("#![allow(", "#[allow(")
 }
 
 // ---------------------------------------------------------------- config
