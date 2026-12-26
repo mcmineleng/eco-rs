@@ -103,11 +103,9 @@ impl Mode {
             let a = args[idx].as_str();
             if a == "--kill-server" {
                 // --kill-server [<flag>]  空格分隔; 带 flag 精确杀, 不带则自动(仅一个杀/多个列表/零个提示)
-                // 注意: 本分支直接 return, 不要再写 idx += 1(写了也读不到, 触发 unused_assignments 警告)
-                let mut j = idx + 1;
-                let flag = if j < args.len() && !args[j].starts_with('-') {
-                    let v = args[j].clone();
-                    j += 1;
+                // 注意: 本分支直接 return, 不做任何 idx/j 递增(写了也读不到, 触发 unused_assignments 警告)
+                let flag = if idx + 1 < args.len() && !args[idx + 1].starts_with('-') {
+                    let v = args[idx + 1].clone();
                     if v.trim().is_empty() { None } else { Some(v) }
                 } else {
                     None
@@ -116,15 +114,14 @@ impl Mode {
             } else if a == "--server" || a == "--start-server" {
                 let start_server = a == "--start-server";
                 let mut opts = ServerOpts::default();
-                idx += 1;
                 // --start-server [<flag>]: 紧跟的非选项 token 作为自定义启动标记(不校验格式)
-                if start_server && idx < args.len() && !args[idx].starts_with('-') {
-                    let v = args[idx].clone();
+                if start_server && idx + 1 < args.len() && !args[idx + 1].starts_with('-') {
+                    let v = args[idx + 1].clone();
                     if !v.trim().is_empty() {
                         opts.start_flag = Some(v);
-                        idx += 1;
                     }
                 }
+                idx += 1;
                 // --config / --config=<path> / --config-<key>=<val> 只认紧跟在后面的
                 while idx < args.len() {
                     let cur = args[idx].as_str();
