@@ -218,7 +218,17 @@ fn print_help() {
   tx <uid> [currency] [limit]
   subscribe <wallet_id> [event_types...]
   unsubscribe <wallet_id>
+  wallet create [wid] [--default|--no-default] [--platform <pid>]
+  wallet list [--platform <pid>]
+  wallet default <wid> [--platform <pid>]
+  wallet remove [wid] [--platform <pid>]
+  wallet add <puid> [wid] [--platform <pid>]
+  wallet respond <code> <puid> <wid> [--username U] [--nickname N]
+  wallet holders <wid>
   raw <json>                直接发送一条原始请求
+
+说明: 显式传 --platform <pid> 即以该平台身份代操作; 不传则用连接自身身份。
+      wid/钱包ID 不传时默认操作该 puid 的默认钱包。
 
 环境变量: ECONOMY_CONFIG(默认配置路径), RUST_LOG"#
     );
@@ -407,11 +417,23 @@ fn daemon_spawn(opts: &ServerOpts) -> Result<u32, Box<dyn std::error::Error>> {
         //
         // 用 rustix 封装 (Linux 上走 linux_raw 后端直发 syscall, 纯 Rust 不链 libc),
         // 免去手写 asm。
+        //
+        // 注意: 在部分受限环境(容器/沙盒/某些 seccomp 配置)下 setsid(2) 会被拒绝,
+        // 返回 EPERM(Operation not permitted)。此时不应让整个 spawn 失败 ——
+        // 进程组隔离已由上面的 process_group(0) 保证, setsid 只是额外的会话隔离,
+        // 降级为"忽略失败"继续启动, 子进程仍可正常提供服务。
+        // EPERM 在 Linux/POSIX 上恒为 1, 这里硬编码以免为单个常量引入 libc 直接依赖。
+        const EPERM: i32 = 1;
         unsafe {
             cmd.pre_exec(|| {
-                rustix::process::setsid()
-                    .map_err(|e| std::io::Error::from_raw_os_error(e.raw_os_error()))?;
-                Ok(())
+                match rustix::process::setsid() {
+                    Ok(_) => Ok(()),
+                    Err(err) if err.raw_os_error() == Some(EPERM) => {
+                        // 受限环境: 放弃 setsid, 但不阻断启动
+                        Ok(())
+                    }
+                    Err(err) => Err(std::io::Error::from_raw_os_error(err.raw_os_error())),
+                }
             });
         }
     }
@@ -499,6 +521,134 @@ fn build_request(args: &[String]) -> Result<(String, serde_json::Value), String>
                 }
                 "delete" => Ok(("currency.delete".into(), json!({"id": need(r, 0, "id")?}))),
                 other => Err(format!("未知 currency 子命令 {other}")),
+            }
+        }
+        "wallet" => {
+            let (sub, r) = rest.split_first().ok_or_else(|| "wallet 需要子命令 (create|list|default|remove|add|respond|holders)".to_string())?;
+            match sub.as_str() {
+                // wallet create [wid] [--default] [--platform <pid>]
+                "create" => {
+                    let mut i = 0;
+                    let mut wid: Option<String> = None;
+                    let mut is_default = true;
+                    let mut platform: Option<String> = None;
+                    while i < r.len() {
+                        match r[i].as_str() {
+                            "--default" => { is_default = true; }
+                            "--no-default" => { is_default = false; }
+                            "--platform" => { i += 1; platform = opt(r, i); }
+                            other if other.starts_with('-') => {
+                                return Err(format!("未知 wallet create 选项 {other}"));
+                            }
+                            other => { wid = Some(other.to_string()); }
+                        }
+                        i += 1;
+                    }
+                    let mut m = json!({});
+                    if let Some(w) = wid { m["wallet_id"] = json!(w); }
+                    m["is_default"] = json!(is_default);
+                    if let Some(p) = platform { m["platform_id"] = json!(p); }
+                    Ok(("wallet.create".into(), m))
+                }
+                // wallet list [--platform <pid>]
+                "list" => {
+                    let mut platform: Option<String> = None;
+                    let mut i = 0;
+                    while i < r.len() {
+                        match r[i].as_str() {
+                            "--platform" => { i += 1; platform = opt(r, i); }
+                            other => return Err(format!("未知 wallet list 选项 {other}")),
+                        }
+                        i += 1;
+                    }
+                    let mut m = json!({});
+                    if let Some(p) = platform { m["platform_id"] = json!(p); }
+                    Ok(("wallet.list".into(), m))
+                }
+                // wallet default <wid> [--platform <pid>]
+                "default" => {
+                    let wid = need(r, 0, "wallet_id")?;
+                    let mut platform: Option<String> = None;
+                    let mut i = 1;
+                    while i < r.len() {
+                        match r[i].as_str() {
+                            "--platform" => { i += 1; platform = opt(r, i); }
+                            other => return Err(format!("未知 wallet default 选项 {other}")),
+                        }
+                        i += 1;
+                    }
+                    let mut m = json!({"wallet_id": wid});
+                    if let Some(p) = platform { m["platform_id"] = json!(p); }
+                    Ok(("wallet.default".into(), m))
+                }
+                // wallet remove [wid] [--platform <pid>]  (不传 wid 移除默认钱包)
+                "remove" => {
+                    let mut wid: Option<String> = None;
+                    let mut platform: Option<String> = None;
+                    let mut i = 0;
+                    while i < r.len() {
+                        match r[i].as_str() {
+                            "--platform" => { i += 1; platform = opt(r, i); }
+                            other if other.starts_with('-') => {
+                                return Err(format!("未知 wallet remove 选项 {other}"));
+                            }
+                            other => { wid = Some(other.to_string()); }
+                        }
+                        i += 1;
+                    }
+                    let mut m = json!({});
+                    if let Some(w) = wid { m["wallet_id"] = json!(w); }
+                    if let Some(p) = platform { m["platform_id"] = json!(p); }
+                    Ok(("wallet.remove".into(), m))
+                }
+                // wallet add <puid> [wid] [--platform <pid>]
+                "add" => {
+                    let puid = need(r, 0, "platform_uid")?;
+                    let mut wid: Option<String> = None;
+                    let mut platform: Option<String> = None;
+                    let mut i = 1;
+                    while i < r.len() {
+                        match r[i].as_str() {
+                            "--platform" => { i += 1; platform = opt(r, i); }
+                            other if other.starts_with('-') => {
+                                return Err(format!("未知 wallet add 选项 {other}"));
+                            }
+                            other => { wid = Some(other.to_string()); }
+                        }
+                        i += 1;
+                    }
+                    let mut m = json!({"platform_uid": puid});
+                    if let Some(w) = wid { m["wallet_id"] = json!(w); }
+                    if let Some(p) = platform { m["platform_id"] = json!(p); }
+                    Ok(("wallet.add".into(), m))
+                }
+                // wallet respond <code> <puid> <wid> [--username U] [--nickname N]
+                "respond" => {
+                    let code = need(r, 0, "code")?;
+                    let puid = need(r, 1, "platform_uid")?;
+                    let wid = need(r, 2, "wallet_id")?;
+                    let mut username: Option<String> = None;
+                    let mut nickname: Option<String> = None;
+                    let mut platform: Option<String> = None;
+                    let mut i = 3;
+                    while i < r.len() {
+                        match r[i].as_str() {
+                            "--username" => { i += 1; username = opt(r, i); }
+                            "--nickname" => { i += 1; nickname = opt(r, i); }
+                            "--platform" => { i += 1; platform = opt(r, i); }
+                            other => return Err(format!("未知 wallet respond 选项 {other}")),
+                        }
+                        i += 1;
+                    }
+                    let mut m = json!({"code": code, "platform_uid": puid, "wallet_id": wid});
+                    if let Some(u) = username { m["username"] = json!(u); }
+                    if let Some(n) = nickname { m["nickname"] = json!(n); }
+                    if let Some(p) = platform { m["platform_id"] = json!(p); }
+                    Ok(("wallet.respond".into(), m))
+                }
+                // wallet holders <wid>
+                "holders" => Ok(("wallet.holders".into(), json!({"wallet_id": need(r, 0, "wallet_id")?}))),
+                other => Err(format!("未知 wallet 子命令 {other}")),
             }
         }
         "balance" => Ok(("wallet.balance".into(), json!({"wallet_id": need(rest, 0, "wallet_id")?, "currency": opt(rest, 1)}))),

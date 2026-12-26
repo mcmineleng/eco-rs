@@ -242,7 +242,6 @@ impl MySqlStorage {
         })
     }
 }
-}
 
 
 impl Storage for MySqlStorage {

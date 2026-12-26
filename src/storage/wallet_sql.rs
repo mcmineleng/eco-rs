@@ -11,7 +11,7 @@
 
 macro_rules! __impl_wallet_sql_sqlite {
     () => {
-        __wallet_sql_body!(
+        __impl_wallet_sql_body!(
             crate::storage::sqlite::SqliteStorage,
             ::sqlx::Sqlite,
             crate::storage::sqlite::map_db
@@ -21,7 +21,7 @@ macro_rules! __impl_wallet_sql_sqlite {
 
 macro_rules! __impl_wallet_sql_mysql {
     () => {
-        __wallet_sql_body!(
+        __impl_wallet_sql_body!(
             crate::storage::mysql::MySqlStorage,
             ::sqlx::MySql,
             crate::storage::mysql::map_db
@@ -409,3 +409,10 @@ macro_rules! __wallet_sql_body {
         }
     };
 }
+
+// MySQL 的钱包固有方法由宏展开生成: MySqlStorage 的 Storage trait 方法
+// 转发到 Self::xxx 固有方法, 那些固有方法就来自下面的宏展开。
+// SQLite 不在此展开 —— sqlite.rs 已手写完整的 trait 方法(内部直接写 SQL),
+// 再展开会造成方法重复定义。
+#[cfg(feature = "mysql")]
+__impl_wallet_sql_mysql!();

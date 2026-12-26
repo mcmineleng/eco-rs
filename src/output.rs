@@ -82,7 +82,12 @@ impl Renderer {
     }
 
     fn render_error(&self, err: &Value) -> String {
-        let code = err.get("code").and_then(Value::as_i64).unwrap_or(0);
+        // 错误码是 "a.b.c" 字符串(如 "1.0.0"), 不是数字; 缺失时回退为 "-"。
+        let code = err
+            .get("code")
+            .and_then(|c| c.as_str().map(|s| s.to_string()))
+            .or_else(|| err.get("code").and_then(|c| c.as_i64().map(|n| n.to_string())))
+            .unwrap_or_else(|| "-".to_string());
         let msg = err.get("message").and_then(Value::as_str).unwrap_or("unknown error");
         let mut out = String::new();
         out.push_str(&format!("{} {}\n", self.red("error"), self.bold(msg)));
@@ -100,6 +105,26 @@ impl Renderer {
                 if let Some(arr) = map.get("currencies").and_then(Value::as_array) {
                     let mut out = String::new();
                     out.push_str(&self.render_currency_table(arr, map.get("main_currency").and_then(Value::as_str)));
+                    return out;
+                }
+                // wallet list: { wallets:[...], default_wallet_id }
+                if let Some(arr) = map.get("wallets").and_then(Value::as_array) {
+                    return self.render_wallet_table(arr, map.get("default_wallet_id").and_then(Value::as_str));
+                }
+                // wallet.create / wallet.add 等返回单个 membership: { wallet_id, platform_uid, is_default, ... }
+                if map.contains_key("wallet_id")
+                    && (map.contains_key("is_default") || map.contains_key("platform_uid"))
+                {
+                    return self.render_wallet_membership(map);
+                }
+                // wallet.add 发起方拿到的加入请求: { code, expires_at, platform_uid }
+                if map.contains_key("code") && map.contains_key("expires_at") {
+                    let mut out = String::new();
+                    out.push_str(&format!("{} {}\n", self.green("invite"), self.bold(map.get("code").and_then(|v| v.as_str()).unwrap_or("-"))));
+                    out.push_str(&format!("  {} {}\n", self.dim("expires_at"), map.get("expires_at").and_then(|v| v.as_i64()).unwrap_or(0)));
+                    if let Some(pu) = map.get("platform_uid").and_then(|v| v.as_str()) {
+                        out.push_str(&format!("  {} {}\n", self.dim("platform_uid"), pu));
+                    }
                     return out;
                 }
                 // 通用对象：kv 两列
@@ -155,6 +180,57 @@ impl Renderer {
         }
         out.push_str(&self.dim(&format!("\n(main currency marked with *: {})", main.unwrap_or("(none)"))));
         out.push('\n');
+        out
+    }
+
+    fn render_wallet_table(&self, arr: &[Value], default_id: Option<&str>) -> String {
+        let mut out = String::new();
+        if arr.is_empty() {
+            out.push_str(&self.dim("(no wallets)"));
+            out.push('\n');
+            return out;
+        }
+        let header = format!("{:<26} {:<20} {:<10} {}", "WALLET_ID", "PLATFORM_UID", "DEFAULT", "CREATED");
+        out.push_str(&self.bold(&header));
+        out.push('\n');
+        out.push_str(&self.dim(&"-".repeat(header.len())));
+        out.push('\n');
+        for w in arr {
+            let wid = w.get("wallet_id").and_then(Value::as_str).unwrap_or("");
+            let puid = w.get("platform_uid").and_then(Value::as_str).unwrap_or("");
+            let is_def = w
+                .get("is_default")
+                .and_then(Value::as_bool)
+                .unwrap_or_else(|| default_id == Some(wid));
+            let created = w.get("created_at").and_then(Value::as_i64).unwrap_or(0);
+            let wid_cell = if is_def { self.green(&format!("{wid}*")) } else { wid.to_string() };
+            let row = format!(
+                "{:<26} {:<20} {:<10} {}",
+                wid_cell,
+                self.cyan(puid),
+                if is_def { "yes" } else { "" },
+                self.dim(&format_ts(created))
+            );
+            out.push_str(&row);
+            out.push('\n');
+        }
+        out.push_str(&self.dim(&format!("\n(default marked with *: {})", default_id.unwrap_or("(none)"))));
+        out.push('\n');
+        out
+    }
+
+    fn render_wallet_membership(&self, map: &serde_json::Map<String, Value>) -> String {
+        let mut out = String::new();
+        let wid = map.get("wallet_id").and_then(Value::as_str).unwrap_or("-");
+        let is_def = map.get("is_default").and_then(Value::as_bool).unwrap_or(false);
+        out.push_str(&format!("{} {}\n", self.green("wallet"), self.bold(wid)));
+        if let Some(pu) = map.get("platform_uid").and_then(Value::as_str) {
+            out.push_str(&format!("  {} {}\n", self.dim("platform_uid"), pu));
+        }
+        out.push_str(&format!("  {} {}\n", self.dim("is_default"), if is_def { "yes" } else { "no" }));
+        if let Some(created) = map.get("created_at").and_then(Value::as_i64) {
+            out.push_str(&format!("  {} {}\n", self.dim("created_at"), format_ts(created)));
+        }
         out
     }
 
