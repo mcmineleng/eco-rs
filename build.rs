@@ -118,7 +118,7 @@ fn main() {
 
     // 生成内置 C/POSIX 表: qx-locale 0.2 起 C/POSIX 不产 .locale, 改为编码期渲染 Rust 源码,
     // 由 src/i18n.rs include!(concat!(env!("OUT_DIR"), "/builtin.rs")) 引入。
-    let builtin_path_refs: Vec<&str> = builtin_files.iter().map(|(_, p)| p.as_str()).collect();
+    let builtin_path_refs: Vec<&str> = builtin_files.iter().map(|(_, p)| p.to_str().unwrap()).collect();
     let builtin_fn = generate_builtin_rs(&builtin_path_refs);
     let out_dir = env::var("OUT_DIR").expect("OUT_DIR");
     std::fs::write(PathBuf::from(&out_dir).join("builtin.rs"), builtin_fn)
@@ -289,7 +289,7 @@ fn encode_selected(all_paths: &[String], out_dir: &Path, wanted: &[String]) -> V
     // qx-locale 0.2 起只暴露 encode_locale(&[&str] TOML源文本) -> EncodeResult{blobs,...};
     // 旧 encode_locale_file 已不在 API 清单内, 故自行读源 + 编码 + 按 blobs 落盘。
     let mut srcs: Vec<String> = Vec::new();
-    for p in &all_paths {
+    for p in all_paths {
         match std::fs::read_to_string(p) {
             Ok(s) => srcs.push(s),
             Err(e) => panic!("读取 locale 源失败 {p}: {e}"),
