@@ -53,12 +53,19 @@ fn main() {
 
     // 收集 i18n/ 下所有 .toml 源 (一语言一份 <locale>.toml)
     let mut toml_files: Vec<(String, PathBuf)> = collect_toml_sources(&inputs_dir);
+    // C/POSIX 伪 locale 不产 .locale: 拆出来只用于生成内置表 (render_builtin_rs)
+    let builtin_files: Vec<(String, PathBuf)> =
+        toml_files.iter().filter(|(n, _)| n == "C" || n == "POSIX").cloned().collect();
+    toml_files.retain(|(n, _)| n != "C" && n != "POSIX");
     toml_files.sort_by(|a, b| a.0.cmp(&b.0));
     if toml_files.is_empty() {
         eprintln!("[build.rs] warn: {} 下没有找到任何 .toml 源", inputs_dir.display());
     }
     // 让 cargo 在每个源文件变化时都重跑
     for (_, p) in &toml_files {
+        println!("cargo:rerun-if-changed={}", p.display());
+    }
+    for (_, p) in &builtin_files {
         println!("cargo:rerun-if-changed={}", p.display());
     }
 
@@ -109,7 +116,44 @@ fn main() {
     gen_code.push_str(&generate_build_info_rs(&manifest_dir));
     std::fs::write(&gen_rs, gen_code).unwrap_or_else(|e| panic!("写入 generated_locales.rs 失败: {e}"));
 
+    // 生成内置 C/POSIX 表: qx-locale 0.2 起 C/POSIX 不产 .locale, 改为编码期渲染 Rust 源码,
+    // 由 src/i18n.rs include!(concat!(env!("OUT_DIR"), "/builtin.rs")) 引入。
+    let builtin_path_refs: Vec<&str> = builtin_files.iter().map(|(_, p)| p.as_str()).collect();
+    let builtin_fn = generate_builtin_rs(&builtin_path_refs);
+    let out_dir = env::var("OUT_DIR").expect("OUT_DIR");
+    std::fs::write(PathBuf::from(&out_dir).join("builtin.rs"), builtin_fn)
+        .unwrap_or_else(|e| panic!("写入 builtin.rs 失败: {e}"));
+
     println!("cargo:rustc-env=QX_I18N_OUTPUTS={}", cfg.outputs);
+}
+
+/// 用 qx_locale::encode_locale 编码 C/POSIX 源, 再经 render_builtin_rs 渲染成 Rust 源码。
+/// 若没有内置源或编码失败, 退化为返回空内置表(编译仍可过, 运行期回退返回 key 名)。
+fn generate_builtin_rs(paths: &[&str]) -> String {
+    if paths.is_empty() {
+        return "pub fn qx_builtin(_key: &str) -> Option<&'static str> { None }\n".to_string();
+    }
+    // encode_locale 收 TOML 源文本(非路径), 先读入
+    let mut srcs: Vec<String> = Vec::new();
+    for p in paths {
+        match std::fs::read_to_string(p) {
+            Ok(s) => srcs.push(s),
+            Err(e) => {
+                eprintln!("[build.rs] warn: 读内置源失败 {p}: {e}");
+            }
+        }
+    }
+    if srcs.is_empty() {
+        return "pub fn qx_builtin(_key: &str) -> Option<&'static str> { None }\n".to_string();
+    }
+    let refs: Vec<&str> = srcs.iter().map(|s| s.as_str()).collect();
+    match qx_locale::encode_locale(&refs) {
+        Ok(res) => qx_locale::render_builtin_rs(&res.builtin, "qx_builtin"),
+        Err(e) => {
+            eprintln!("[build.rs] warn: 内置表编码失败, 退化为空表: {e}");
+            "pub fn qx_builtin(_key: &str) -> Option<&'static str> { None }\n".to_string()
+        }
+    }
 }
 
 // ---------------------------------------------------------------- config
@@ -242,13 +286,34 @@ fn encode_selected(all_paths: &[String], out_dir: &Path, wanted: &[String]) -> V
         .to_str()
         .unwrap_or_else(|| panic!("非 UTF-8 输出目录: {}", out_dir.display()));
 
-    // &[String] -> &[&str] 以匹配签名
-    let path_refs: Vec<&str> = all_paths.iter().map(|s| s.as_str()).collect();
+    // qx-locale 0.2 起只暴露 encode_locale(&[&str] TOML源文本) -> EncodeResult{blobs,...};
+    // 旧 encode_locale_file 已不在 API 清单内, 故自行读源 + 编码 + 按 blobs 落盘。
+    let mut srcs: Vec<String> = Vec::new();
+    for p in &all_paths {
+        match std::fs::read_to_string(p) {
+            Ok(s) => srcs.push(s),
+            Err(e) => panic!("读取 locale 源失败 {p}: {e}"),
+        }
+    }
+    let refs: Vec<&str> = srcs.iter().map(|s| s.as_str()).collect();
+    let res = qx_locale::encode_locale(&refs).unwrap_or_else(|e| panic!("编码 locale 失败: {e}"));
 
-    // 返回值是 EncodeResult (非迭代器, 也未假设其实现 Debug), 只判断成功/失败, 不遍历不打印
-    let _ = qx_locale::encode_locale_file(&path_refs, out_str, DOMAIN)
-        .unwrap_or_else(|e| panic!("编码 locale 失败: {e}"));
-    eprintln!("[build.rs] encode ok: {} locale(s) -> {}", wanted.len(), out_str);
+    // blobs: Vec<LocaleBlob{ locale, mp }> -> <out>/<小写locale>/<domain>.locale
+    for blob in &res.blobs {
+        let dir = out_dir.join(blob.locale.to_ascii_lowercase());
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            panic!("创建 locale 目录失败 {}: {e}", dir.display());
+        }
+        let f = dir.join(format!("{DOMAIN}.locale"));
+        if let Err(e) = std::fs::write(&f, &blob.mp) {
+            panic!("写入 {} 失败: {e}", f.display());
+        }
+    }
+    eprintln!(
+        "[build.rs] encode ok: {} blob(s) -> {}",
+        res.blobs.len(),
+        out_str
+    );
 
     // 按 wanted 自己拼产物路径: <out>/<小写locale>/<domain>.locale
     let mut kept = Vec::new();
