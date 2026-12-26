@@ -29,9 +29,9 @@ pub const PLATFORM_ID_REQUIRED: &str = "1.2.1";
 pub const PLATFORM_ID_INVALID: &str = "1.2.2";
 
 // ── 2 货币 ────────────────────────────────────────────────
-pub const CURRENCY_NOT_FOUND: &str = "2.1.1";
-pub const CURRENCY_EXISTS: &str = "2.1.2";
-pub const CURRENCY_MAIN_LOCKED: &str = "2.2.1";
+pub const COIN_NOT_FOUND: &str = "2.1.1";
+pub const COIN_EXISTS: &str = "2.1.2";
+pub const COIN_MAIN_LOCKED: &str = "2.2.1";
 pub const INVALID_AMOUNT: &str = "2.3.1";
 
 // ── 3 钱包 / 账本 ─────────────────────────────────────────

@@ -183,7 +183,7 @@ mod tests {
     }
 
     #[test]
-    fn confirms_are_atomic_under_concurrency() {
+    fn confirms_are_atomic_under_concoin() {
         use std::sync::Arc;
         let bus = Arc::new(bus(300, 8, "alphanumeric"));
         let code = bus.initiate("UID_RACE");

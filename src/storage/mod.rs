@@ -5,7 +5,7 @@ use serde_json::Value;
 use thiserror::Error;
 
 use crate::models::{
-    Account, Currency, CurrencyUpdate, Event, LedgerOutcome, Transaction, TransferResult,
+    Account, Coin, CoinUpdate, Event, LedgerOutcome, Transaction, PayResult,
     WalletJoinRequest, WalletMembership, WalletSummary,
 };
 
@@ -16,16 +16,16 @@ pub mod sqlite;
 
 #[derive(Debug, Error)]
 pub enum StorageError {
-    #[error("currency already exists: {0}")]
-    CurrencyExists(String),
-    #[error("currency not found: {0}")]
-    CurrencyNotFound(String),
-    #[error("account not found: {uid}/{currency}")]
-    AccountNotFound { uid: String, currency: String },
-    #[error("insufficient balance for {uid} in {currency}: have {available}, need {required}")]
+    #[error("coin already exists: {0}")]
+    CoinExists(String),
+    #[error("coin not found: {0}")]
+    CoinNotFound(String),
+    #[error("account not found: {uid}/{coin}")]
+    AccountNotFound { uid: String, coin: String },
+    #[error("insufficient balance for {uid} in {coin}: have {available}, need {required}")]
     InsufficientBalance {
         uid: String,
-        currency: String,
+        coin: String,
         available: i64,
         required: i64,
     },
@@ -55,66 +55,66 @@ pub enum StorageError {
 
 #[async_trait]
 pub trait Storage: Send + Sync {
-    // === Currency ===
-    async fn create_currency(&self, currency: Currency) -> Result<Currency, StorageError>;
-    async fn get_currency(&self, id: &str) -> Result<Currency, StorageError>;
-    async fn list_currencies(&self) -> Result<Vec<Currency>, StorageError>;
-    async fn update_currency(
+    // === Coin ===
+    async fn create_coin(&self, coin: Coin) -> Result<Coin, StorageError>;
+    async fn get_coin(&self, id: &str) -> Result<Coin, StorageError>;
+    async fn list_coins(&self) -> Result<Vec<Coin>, StorageError>;
+    async fn update_coin(
         &self,
         id: &str,
-        update: CurrencyUpdate,
-    ) -> Result<Currency, StorageError>;
-    async fn delete_currency(&self, id: &str) -> Result<(), StorageError>;
-    async fn get_main_currency(&self) -> Result<Option<String>, StorageError>;
-    async fn set_main_currency(&self, id: &str) -> Result<(), StorageError>;
+        update: CoinUpdate,
+    ) -> Result<Coin, StorageError>;
+    async fn delete_coin(&self, id: &str) -> Result<(), StorageError>;
+    async fn get_main_coin(&self) -> Result<Option<String>, StorageError>;
+    async fn set_main_coin(&self, id: &str) -> Result<(), StorageError>;
 
     // === Account ===
     async fn get_or_create_account(
         &self,
         uid: &str,
-        currency: &str,
+        coin: &str,
     ) -> Result<Account, StorageError>;
-    async fn get_balance(&self, uid: &str, currency: &str) -> Result<i64, StorageError>;
+    async fn get_balance(&self, uid: &str, coin: &str) -> Result<i64, StorageError>;
     async fn add_balance(
         &self,
         uid: &str,
-        currency: &str,
+        coin: &str,
         delta: i64,
     ) -> Result<i64, StorageError>;
     async fn sub_balance(
         &self,
         uid: &str,
-        currency: &str,
+        coin: &str,
         delta: i64,
     ) -> Result<i64, StorageError>;
-    async fn transfer(
+    async fn pay(
         &self,
         from: &str,
         to: &str,
-        currency: &str,
+        coin: &str,
         amount: i64,
-    ) -> Result<TransferResult, StorageError>;
+    ) -> Result<PayResult, StorageError>;
 
     // === Atomic ledger operations (balance + transaction + events) ===
-    async fn apply_transfer(
+    async fn apply_pay(
         &self,
         from: &str,
         to: &str,
-        currency: &str,
+        coin: &str,
         amount: i64,
         memo: Option<String>,
     ) -> Result<LedgerOutcome, StorageError>;
-    async fn apply_mint(
+    async fn apply_add(
         &self,
         to: &str,
-        currency: &str,
+        coin: &str,
         amount: i64,
         memo: Option<String>,
     ) -> Result<LedgerOutcome, StorageError>;
-    async fn apply_burn(
+    async fn apply_remove(
         &self,
         from: &str,
-        currency: &str,
+        coin: &str,
         amount: i64,
         memo: Option<String>,
     ) -> Result<LedgerOutcome, StorageError>;
@@ -124,7 +124,7 @@ pub trait Storage: Send + Sync {
     async fn list_transactions(
         &self,
         uid: &str,
-        currency: &str,
+        coin: &str,
         limit: i64,
         cursor: Option<&str>,
     ) -> Result<Vec<Transaction>, StorageError>;
@@ -231,7 +231,7 @@ pub(crate) fn validate_non_negative_amount(amount: i64) -> Result<(), StorageErr
     }
 }
 
-pub(crate) fn validate_transfer_parties(from: &str, to: &str) -> Result<(), StorageError> {
+pub(crate) fn validate_pay_parties(from: &str, to: &str) -> Result<(), StorageError> {
     if from.is_empty() || to.is_empty() {
         return Err(StorageError::InvalidOperation(
             "from and to must not be empty".to_string(),

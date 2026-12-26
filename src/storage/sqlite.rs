@@ -11,13 +11,13 @@ use uuid::Uuid;
 
 
 use crate::models::{
-    now, Account, Currency, CurrencyUpdate, Event, LedgerOutcome, Transaction, TransferResult,
+    now, Account, Coin, CoinUpdate, Event, LedgerOutcome, Transaction, PayResult,
     TxType, WalletJoinRequest, WalletMembership, WalletSummary,
 };
 
 use crate::storage::{
     checked_add, checked_sub, validate_non_negative_amount, validate_positive_amount,
-    validate_transfer_parties, RemoveWalletOutcome, Storage, StorageError,
+    validate_pay_parties, RemoveWalletOutcome, Storage, StorageError,
 };
 
 // 供 `wallet_sql` 共用宏调用：`db` 是本模块私有 fn，宏在其它模块展开，需要一个可见入口。
@@ -26,14 +26,14 @@ pub(crate) fn map_db(err: sqlx::Error) -> StorageError {
     db(err)
 }
 
-const SELECT_CURRENCY: &str =
-    "SELECT id, display_names, description, symbol, decimals, created_at, total_supply FROM currencies";
+const SELECT_COIN: &str =
+    "SELECT id, display_names, description, symbol, decimals, created_at, total_supply FROM coins";
 
 const SELECT_ACCOUNT: &str =
-    "SELECT uid, currency, balance, frozen, created_at FROM accounts";
+    "SELECT uid, coin, balance, frozen, created_at FROM accounts";
 
 const SELECT_TRANSACTION: &str =
-    "SELECT id, tx_type, from_uid, to_uid, amount, currency, memo, created_at FROM transactions";
+    "SELECT id, tx_type, from_uid, to_uid, amount, coin, memo, created_at FROM transactions";
 
 pub struct SqliteStorage {
     pool: SqlitePool,
@@ -88,7 +88,7 @@ impl SqliteStorage {
     async fn init_schema(&self) -> Result<(), StorageError> {
         let statements = [
             r#"
-            CREATE TABLE IF NOT EXISTS currencies (
+            CREATE TABLE IF NOT EXISTS coins (
                 id TEXT PRIMARY KEY NOT NULL,
                 display_names TEXT NOT NULL,
                 description TEXT NOT NULL DEFAULT '{}',
@@ -101,15 +101,15 @@ impl SqliteStorage {
             r#"
             CREATE TABLE IF NOT EXISTS accounts (
                 uid TEXT NOT NULL,
-                currency TEXT NOT NULL,
+                coin TEXT NOT NULL,
                 balance INTEGER NOT NULL DEFAULT 0,
                 frozen INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL,
-                PRIMARY KEY (uid, currency),
-                FOREIGN KEY (currency) REFERENCES currencies(id) ON UPDATE CASCADE ON DELETE CASCADE
+                PRIMARY KEY (uid, coin),
+                FOREIGN KEY (coin) REFERENCES coins(id) ON UPDATE CASCADE ON DELETE CASCADE
             )
             "#,
-            "CREATE INDEX IF NOT EXISTS idx_accounts_currency ON accounts(currency)",
+            "CREATE INDEX IF NOT EXISTS idx_accounts_coin ON accounts(coin)",
             r#"
             CREATE TABLE IF NOT EXISTS wallet_memberships (
                 wallet_id TEXT NOT NULL,
@@ -143,14 +143,14 @@ impl SqliteStorage {
                 from_uid TEXT,
                 to_uid TEXT,
                 amount INTEGER NOT NULL,
-                currency TEXT NOT NULL,
+                coin TEXT NOT NULL,
                 memo TEXT,
                 created_at INTEGER NOT NULL,
-                FOREIGN KEY (currency) REFERENCES currencies(id) ON UPDATE CASCADE ON DELETE CASCADE
+                FOREIGN KEY (coin) REFERENCES coins(id) ON UPDATE CASCADE ON DELETE CASCADE
             )
             "#,
-            "CREATE INDEX IF NOT EXISTS idx_transactions_currency_from ON transactions(currency, from_uid, seq)",
-            "CREATE INDEX IF NOT EXISTS idx_transactions_currency_to ON transactions(currency, to_uid, seq)",
+            "CREATE INDEX IF NOT EXISTS idx_transactions_coin_from ON transactions(coin, from_uid, seq)",
+            "CREATE INDEX IF NOT EXISTS idx_transactions_coin_to ON transactions(coin, to_uid, seq)",
             r#"
             CREATE TABLE IF NOT EXISTS events (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -177,7 +177,7 @@ impl SqliteStorage {
         // Best-effort migration: add `description` to pre-existing tables.
         // Ignored when the column already exists.
         let _ = sqlx::query(
-            "ALTER TABLE currencies ADD COLUMN description TEXT NOT NULL DEFAULT '{}'",
+            "ALTER TABLE coins ADD COLUMN description TEXT NOT NULL DEFAULT '{}'",
         )
         .execute(&self.pool)
         .await;
@@ -203,17 +203,17 @@ fn is_unique_violation(err: &sqlx::Error) -> bool {
     }
 }
 
-fn validate_currency_id(id: &str) -> Result<(), StorageError> {
+fn validate_coin_id(id: &str) -> Result<(), StorageError> {
     if id.is_empty() {
         Err(StorageError::InvalidOperation(
-            "currency id must not be empty".to_string(),
+            "coin id must not be empty".to_string(),
         ))
     } else {
         Ok(())
     }
 }
 
-fn row_to_currency(row: &SqliteRow) -> Result<Currency, StorageError> {
+fn row_to_coin(row: &SqliteRow) -> Result<Coin, StorageError> {
     let id: String = row.try_get("id").map_err(db)?;
     let names_json: String = row.try_get("display_names").map_err(db)?;
     let display_names = serde_json::from_str(&names_json)?;
@@ -226,7 +226,7 @@ fn row_to_currency(row: &SqliteRow) -> Result<Currency, StorageError> {
     })?;
     let created_at: i64 = row.try_get("created_at").map_err(db)?;
     let total_supply: i64 = row.try_get("total_supply").map_err(db)?;
-    Ok(Currency {
+    Ok(Coin {
         id,
         display_names,
         description,
@@ -240,7 +240,7 @@ fn row_to_currency(row: &SqliteRow) -> Result<Currency, StorageError> {
 fn row_to_account(row: &SqliteRow) -> Result<Account, StorageError> {
     Ok(Account {
         uid: row.try_get("uid").map_err(db)?,
-        currency: row.try_get("currency").map_err(db)?,
+        coin: row.try_get("coin").map_err(db)?,
         balance: row.try_get("balance").map_err(db)?,
         frozen: row.try_get("frozen").map_err(db)?,
         created_at: row.try_get("created_at").map_err(db)?,
@@ -259,18 +259,18 @@ fn row_to_transaction(row: &SqliteRow) -> Result<Transaction, StorageError> {
         from: row.try_get("from_uid").map_err(db)?,
         to: row.try_get("to_uid").map_err(db)?,
         amount: row.try_get("amount").map_err(db)?,
-        currency: row.try_get("currency").map_err(db)?,
+        coin: row.try_get("coin").map_err(db)?,
         memo: row.try_get("memo").map_err(db)?,
         created_at: row.try_get("created_at").map_err(db)?,
     })
 }
 
-async fn currency_exists(
+async fn coin_exists(
     conn: &mut SqliteConnection,
     id: &str,
 ) -> Result<bool, StorageError> {
     let exists: i64 = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM currencies WHERE id = ?)",
+        "SELECT EXISTS(SELECT 1 FROM coins WHERE id = ?)",
     )
     .bind(id)
     .fetch_one(&mut *conn)
@@ -279,43 +279,43 @@ async fn currency_exists(
     Ok(exists != 0)
 }
 
-async fn fetch_currency(
+async fn fetch_coin(
     conn: &mut SqliteConnection,
     id: &str,
-) -> Result<Currency, StorageError> {
-    let sql = format!("{SELECT_CURRENCY} WHERE id = ?");
+) -> Result<Coin, StorageError> {
+    let sql = format!("{SELECT_COIN} WHERE id = ?");
     let row = sqlx::query(&sql)
         .bind(id)
         .fetch_optional(&mut *conn)
         .await
         .map_err(db)?;
     match row {
-        Some(row) => row_to_currency(&row),
-        None => Err(StorageError::CurrencyNotFound(id.to_string())),
+        Some(row) => row_to_coin(&row),
+        None => Err(StorageError::CoinNotFound(id.to_string())),
     }
 }
 
 /// Create the account lazily and return its current balance.
-/// The caller must already have verified that the currency exists.
+/// The caller must already have verified that the coin exists.
 async fn ensure_account(
     conn: &mut SqliteConnection,
     uid: &str,
-    currency: &str,
+    coin: &str,
 ) -> Result<i64, StorageError> {
     sqlx::query(
-        "INSERT INTO accounts (uid, currency, balance, frozen, created_at) VALUES (?, ?, 0, 0, ?) \
-         ON CONFLICT(uid, currency) DO NOTHING",
+        "INSERT INTO accounts (uid, coin, balance, frozen, created_at) VALUES (?, ?, 0, 0, ?) \
+         ON CONFLICT(uid, coin) DO NOTHING",
     )
     .bind(uid)
-    .bind(currency)
+    .bind(coin)
     .bind(now())
     .execute(&mut *conn)
     .await
     .map_err(db)?;
 
-    sqlx::query_scalar("SELECT balance FROM accounts WHERE uid = ? AND currency = ?")
+    sqlx::query_scalar("SELECT balance FROM accounts WHERE uid = ? AND coin = ?")
         .bind(uid)
-        .bind(currency)
+        .bind(coin)
         .fetch_one(&mut *conn)
         .await
         .map_err(db)
@@ -324,13 +324,13 @@ async fn ensure_account(
 async fn set_account_balance(
     conn: &mut SqliteConnection,
     uid: &str,
-    currency: &str,
+    coin: &str,
     balance: i64,
 ) -> Result<(), StorageError> {
-    sqlx::query("UPDATE accounts SET balance = ? WHERE uid = ? AND currency = ?")
+    sqlx::query("UPDATE accounts SET balance = ? WHERE uid = ? AND coin = ?")
         .bind(balance)
         .bind(uid)
-        .bind(currency)
+        .bind(coin)
         .execute(&mut *conn)
         .await
         .map_err(db)?;
@@ -339,12 +339,12 @@ async fn set_account_balance(
 
 async fn set_total_supply(
     conn: &mut SqliteConnection,
-    currency: &str,
+    coin: &str,
     total_supply: i64,
 ) -> Result<(), StorageError> {
-    sqlx::query("UPDATE currencies SET total_supply = ? WHERE id = ?")
+    sqlx::query("UPDATE coins SET total_supply = ? WHERE id = ?")
         .bind(total_supply)
-        .bind(currency)
+        .bind(coin)
         .execute(&mut *conn)
         .await
         .map_err(db)?;
@@ -356,7 +356,7 @@ async fn insert_transaction(
     tx: &Transaction,
 ) -> Result<(), StorageError> {
     let result = sqlx::query(
-        "INSERT INTO transactions (id, tx_type, from_uid, to_uid, amount, currency, memo, created_at) \
+        "INSERT INTO transactions (id, tx_type, from_uid, to_uid, amount, coin, memo, created_at) \
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&tx.id)
@@ -364,7 +364,7 @@ async fn insert_transaction(
     .bind(tx.from.as_deref())
     .bind(tx.to.as_deref())
     .bind(tx.amount)
-    .bind(&tx.currency)
+    .bind(&tx.coin)
     .bind(tx.memo.as_deref())
     .bind(tx.created_at)
     .execute(&mut *conn)
@@ -399,19 +399,19 @@ async fn insert_event(
     Ok(())
 }
 
-async fn get_main_currency_conn(conn: &mut SqliteConnection) -> Result<Option<String>, StorageError> {
-    sqlx::query_scalar("SELECT value FROM meta WHERE key = 'main_currency'")
+async fn get_main_coin_conn(conn: &mut SqliteConnection) -> Result<Option<String>, StorageError> {
+    sqlx::query_scalar("SELECT value FROM meta WHERE key = 'main_coin'")
         .fetch_optional(&mut *conn)
         .await
         .map_err(db)
 }
 
-async fn set_main_currency_conn(
+async fn set_main_coin_conn(
     conn: &mut SqliteConnection,
     id: &str,
 ) -> Result<(), StorageError> {
     sqlx::query(
-        "INSERT INTO meta (key, value) VALUES ('main_currency', ?) \
+        "INSERT INTO meta (key, value) VALUES ('main_coin', ?) \
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     )
     .bind(id)
@@ -421,7 +421,7 @@ async fn set_main_currency_conn(
     Ok(())
 }
 
-async fn cascade_event_currency(
+async fn cascade_event_coin(
     conn: &mut SqliteConnection,
     old_id: &str,
     new_id: &str,
@@ -434,10 +434,10 @@ async fn cascade_event_currency(
         let seq: i64 = row.try_get("seq").map_err(db)?;
         let data: String = row.try_get("data").map_err(db)?;
         let mut value: Value = serde_json::from_str(&data)?;
-        let matches = value.get("currency").and_then(Value::as_str) == Some(old_id);
+        let matches = value.get("coin").and_then(Value::as_str) == Some(old_id);
         if matches {
             if let Some(object) = value.as_object_mut() {
-                object.insert("currency".to_string(), Value::String(new_id.to_string()));
+                object.insert("coin".to_string(), Value::String(new_id.to_string()));
             }
             let updated = serde_json::to_string(&value)?;
             sqlx::query("UPDATE events SET data = ? WHERE seq = ?")
@@ -451,9 +451,9 @@ async fn cascade_event_currency(
     Ok(())
 }
 
-async fn delete_events_for_currency(
+async fn delete_events_for_coin(
     conn: &mut SqliteConnection,
-    currency: &str,
+    coin: &str,
 ) -> Result<(), StorageError> {
     let rows = sqlx::query("SELECT seq, data FROM events WHERE event = 'balance_changed'")
         .fetch_all(&mut *conn)
@@ -463,7 +463,7 @@ async fn delete_events_for_currency(
         let seq: i64 = row.try_get("seq").map_err(db)?;
         let data: String = row.try_get("data").map_err(db)?;
         let value: Value = serde_json::from_str(&data)?;
-        if value.get("currency").and_then(Value::as_str) == Some(currency) {
+        if value.get("coin").and_then(Value::as_str) == Some(coin) {
             sqlx::query("DELETE FROM events WHERE seq = ?")
                 .bind(seq)
                 .execute(&mut *conn)
@@ -478,66 +478,66 @@ async fn delete_events_for_currency(
 
 #[async_trait]
 impl Storage for SqliteStorage {
-    async fn create_currency(&self, currency: Currency) -> Result<Currency, StorageError> {
-        validate_currency_id(&currency.id)?;
-        let names = serde_json::to_string(&currency.display_names)?;
-        let desc = serde_json::to_string(&currency.description)?;
+    async fn create_coin(&self, coin: Coin) -> Result<Coin, StorageError> {
+        validate_coin_id(&coin.id)?;
+        let names = serde_json::to_string(&coin.display_names)?;
+        let desc = serde_json::to_string(&coin.description)?;
         let mut tx = self.begin_immediate().await?;
 
-        if currency_exists(&mut tx, &currency.id).await? {
-            return Err(StorageError::CurrencyExists(currency.id));
+        if coin_exists(&mut tx, &coin.id).await? {
+            return Err(StorageError::CoinExists(coin.id));
         }
 
         let insert = sqlx::query(
-            "INSERT INTO currencies (id, display_names, description, symbol, decimals, created_at, total_supply) \
+            "INSERT INTO coins (id, display_names, description, symbol, decimals, created_at, total_supply) \
              VALUES (?, ?, ?, ?, ?, ?, ?)",
         )
-        .bind(&currency.id)
+        .bind(&coin.id)
         .bind(names)
         .bind(desc)
-        .bind(&currency.symbol)
-        .bind(i64::from(currency.decimals))
-        .bind(currency.created_at)
-        .bind(currency.total_supply)
+        .bind(&coin.symbol)
+        .bind(i64::from(coin.decimals))
+        .bind(coin.created_at)
+        .bind(coin.total_supply)
         .execute(&mut *tx)
         .await;
 
         if let Err(err) = insert {
             if is_unique_violation(&err) {
-                return Err(StorageError::CurrencyExists(currency.id));
+                return Err(StorageError::CoinExists(coin.id));
             }
             return Err(db(err));
         }
 
-        if get_main_currency_conn(&mut tx).await?.is_none() {
-            set_main_currency_conn(&mut tx, &currency.id).await?;
+        if get_main_coin_conn(&mut tx).await?.is_none() {
+            set_main_coin_conn(&mut tx, &coin.id).await?;
         }
 
         tx.commit().await.map_err(db)?;
-        Ok(currency)
+        Ok(coin)
     }
 
-    async fn get_currency(&self, id: &str) -> Result<Currency, StorageError> {
+    async fn get_coin(&self, id: &str) -> Result<Coin, StorageError> {
         let mut conn = self.pool.acquire().await.map_err(db)?;
-        fetch_currency(&mut conn, id).await
+        fetch_coin(&mut conn, id).await
     }
 
-    async fn list_currencies(&self) -> Result<Vec<Currency>, StorageError> {
-        let sql = format!("{SELECT_CURRENCY} ORDER BY created_at ASC, rowid ASC");
+    async fn list_coins(&self) -> Result<Vec<Coin>, StorageError> {
+        let sql = format!("{SELECT_COIN} ORDER BY created_at ASC, rowid ASC");
         let rows = sqlx::query(&sql)
             .fetch_all(&self.pool)
             .await
             .map_err(db)?;
-        rows.iter().map(row_to_currency).collect()
+        rows.iter().map(row_to_coin).collect()
     }
 
-    async fn update_currency(
+    async fn update_coin(
         &self,
         id: &str,
-        update: CurrencyUpdate,
-    ) -> Result<Currency, StorageError> {
+        update: CoinUpdate,
+    ) -> Result<Coin, StorageError> {
         let mut tx = self.begin_immediate().await?;
-        let mut updated = fetch_currency(&mut tx, id).await?;
+        let mut updated = fetch_coin(&mut tx, id).await?;
 
         if update.is_empty() {
             tx.commit().await.map_err(db)?;
@@ -546,41 +546,41 @@ impl Storage for SqliteStorage {
 
         let old_id = updated.id.clone();
         if let Some(new_id) = update.new_id.as_deref() {
-            validate_currency_id(new_id)?;
+            validate_coin_id(new_id)?;
             if new_id != old_id {
-                if currency_exists(&mut tx, new_id).await? {
-                    return Err(StorageError::CurrencyExists(new_id.to_string()));
+                if coin_exists(&mut tx, new_id).await? {
+                    return Err(StorageError::CoinExists(new_id.to_string()));
                 }
 
-                // With foreign_keys=ON this cascades accounts.currency and
-                // transactions.currency. The explicit statements below keep
+                // With foreign_keys=ON this cascades accounts.coin and
+                // transactions.coin. The explicit statements below keep
                 // behavior identical even on a database with FK cascades off.
-                sqlx::query("UPDATE currencies SET id = ? WHERE id = ?")
+                sqlx::query("UPDATE coins SET id = ? WHERE id = ?")
                     .bind(new_id)
                     .bind(&old_id)
                     .execute(&mut *tx)
                     .await
                     .map_err(|err| {
                         if is_unique_violation(&err) {
-                            StorageError::CurrencyExists(new_id.to_string())
+                            StorageError::CoinExists(new_id.to_string())
                         } else {
                             db(err)
                         }
                     })?;
-                sqlx::query("UPDATE accounts SET currency = ? WHERE currency = ?")
+                sqlx::query("UPDATE accounts SET coin = ? WHERE coin = ?")
                     .bind(new_id)
                     .bind(&old_id)
                     .execute(&mut *tx)
                     .await
                     .map_err(db)?;
-                sqlx::query("UPDATE transactions SET currency = ? WHERE currency = ?")
+                sqlx::query("UPDATE transactions SET coin = ? WHERE coin = ?")
                     .bind(new_id)
                     .bind(&old_id)
                     .execute(&mut *tx)
                     .await
                     .map_err(db)?;
-                cascade_event_currency(&mut tx, &old_id, new_id).await?;
-                sqlx::query("UPDATE meta SET value = ? WHERE key = 'main_currency' AND value = ?")
+                cascade_event_coin(&mut tx, &old_id, new_id).await?;
+                sqlx::query("UPDATE meta SET value = ? WHERE key = 'main_coin' AND value = ?")
                     .bind(new_id)
                     .bind(&old_id)
                     .execute(&mut *tx)
@@ -606,7 +606,7 @@ impl Storage for SqliteStorage {
         let names = serde_json::to_string(&updated.display_names)?;
         let desc = serde_json::to_string(&updated.description)?;
         sqlx::query(
-            "UPDATE currencies SET display_names = ?, description = ?, symbol = ?, decimals = ? WHERE id = ?",
+            "UPDATE coins SET display_names = ?, description = ?, symbol = ?, decimals = ? WHERE id = ?",
         )
         .bind(names)
         .bind(desc)
@@ -621,31 +621,31 @@ impl Storage for SqliteStorage {
         Ok(updated)
     }
 
-    async fn delete_currency(&self, id: &str) -> Result<(), StorageError> {
+    async fn delete_coin(&self, id: &str) -> Result<(), StorageError> {
         let mut tx = self.begin_immediate().await?;
-        if !currency_exists(&mut tx, id).await? {
-            return Err(StorageError::CurrencyNotFound(id.to_string()));
+        if !coin_exists(&mut tx, id).await? {
+            return Err(StorageError::CoinNotFound(id.to_string()));
         }
 
         // Foreign-key cascades remove accounts and transactions. The explicit
         // deletes are harmless no-ops when cascades already ran.
-        sqlx::query("DELETE FROM currencies WHERE id = ?")
+        sqlx::query("DELETE FROM coins WHERE id = ?")
             .bind(id)
             .execute(&mut *tx)
             .await
             .map_err(db)?;
-        sqlx::query("DELETE FROM accounts WHERE currency = ?")
+        sqlx::query("DELETE FROM accounts WHERE coin = ?")
             .bind(id)
             .execute(&mut *tx)
             .await
             .map_err(db)?;
-        sqlx::query("DELETE FROM transactions WHERE currency = ?")
+        sqlx::query("DELETE FROM transactions WHERE coin = ?")
             .bind(id)
             .execute(&mut *tx)
             .await
             .map_err(db)?;
-        delete_events_for_currency(&mut tx, id).await?;
-        sqlx::query("DELETE FROM meta WHERE key = 'main_currency' AND value = ?")
+        delete_events_for_coin(&mut tx, id).await?;
+        sqlx::query("DELETE FROM meta WHERE key = 'main_coin' AND value = ?")
             .bind(id)
             .execute(&mut *tx)
             .await
@@ -655,31 +655,31 @@ impl Storage for SqliteStorage {
         Ok(())
     }
 
-    async fn get_main_currency(&self) -> Result<Option<String>, StorageError> {
+    async fn get_main_coin(&self) -> Result<Option<String>, StorageError> {
         let mut conn = self.pool.acquire().await.map_err(db)?;
-        get_main_currency_conn(&mut conn).await
+        get_main_coin_conn(&mut conn).await
     }
 
-    async fn set_main_currency(&self, id: &str) -> Result<(), StorageError> {
-        validate_currency_id(id)?;
+    async fn set_main_coin(&self, id: &str) -> Result<(), StorageError> {
+        validate_coin_id(id)?;
         let mut conn = self.pool.acquire().await.map_err(db)?;
-        set_main_currency_conn(&mut conn, id).await
+        set_main_coin_conn(&mut conn, id).await
     }
 
     async fn get_or_create_account(
         &self,
         uid: &str,
-        currency: &str,
+        coin: &str,
     ) -> Result<Account, StorageError> {
         let mut tx = self.begin_immediate().await?;
-        if !currency_exists(&mut tx, currency).await? {
-            return Err(StorageError::CurrencyNotFound(currency.to_string()));
+        if !coin_exists(&mut tx, coin).await? {
+            return Err(StorageError::CoinNotFound(coin.to_string()));
         }
-        ensure_account(&mut tx, uid, currency).await?;
-        let sql = format!("{SELECT_ACCOUNT} WHERE uid = ? AND currency = ?");
+        ensure_account(&mut tx, uid, coin).await?;
+        let sql = format!("{SELECT_ACCOUNT} WHERE uid = ? AND coin = ?");
         let row = sqlx::query(&sql)
             .bind(uid)
-            .bind(currency)
+            .bind(coin)
             .fetch_one(&mut *tx)
             .await
             .map_err(db)?;
@@ -688,16 +688,16 @@ impl Storage for SqliteStorage {
         Ok(account)
     }
 
-    async fn get_balance(&self, uid: &str, currency: &str) -> Result<i64, StorageError> {
+    async fn get_balance(&self, uid: &str, coin: &str) -> Result<i64, StorageError> {
         let mut conn = self.pool.acquire().await.map_err(db)?;
-        if !currency_exists(&mut conn, currency).await? {
-            return Err(StorageError::CurrencyNotFound(currency.to_string()));
+        if !coin_exists(&mut conn, coin).await? {
+            return Err(StorageError::CoinNotFound(coin.to_string()));
         }
         let balance: Option<i64> = sqlx::query_scalar(
-            "SELECT balance FROM accounts WHERE uid = ? AND currency = ?",
+            "SELECT balance FROM accounts WHERE uid = ? AND coin = ?",
         )
         .bind(uid)
-        .bind(currency)
+        .bind(coin)
         .fetch_optional(&mut *conn)
         .await
         .map_err(db)?;
@@ -707,18 +707,18 @@ impl Storage for SqliteStorage {
     async fn add_balance(
         &self,
         uid: &str,
-        currency: &str,
+        coin: &str,
         delta: i64,
     ) -> Result<i64, StorageError> {
         validate_non_negative_amount(delta)?;
         let mut tx = self.begin_immediate().await?;
-        let currency_row = fetch_currency(&mut tx, currency).await?;
-        let old_balance = ensure_account(&mut tx, uid, currency).await?;
+        let coin_row = fetch_coin(&mut tx, coin).await?;
+        let old_balance = ensure_account(&mut tx, uid, coin).await?;
         let new_balance = checked_add(old_balance, delta)?;
-        let new_supply = checked_add(currency_row.total_supply, delta)?;
+        let new_supply = checked_add(coin_row.total_supply, delta)?;
 
-        set_account_balance(&mut tx, uid, currency, new_balance).await?;
-        set_total_supply(&mut tx, currency, new_supply).await?;
+        set_account_balance(&mut tx, uid, coin, new_balance).await?;
+        set_total_supply(&mut tx, coin, new_supply).await?;
         tx.commit().await.map_err(db)?;
         Ok(new_balance)
     }
@@ -726,102 +726,102 @@ impl Storage for SqliteStorage {
     async fn sub_balance(
         &self,
         uid: &str,
-        currency: &str,
+        coin: &str,
         delta: i64,
     ) -> Result<i64, StorageError> {
         validate_non_negative_amount(delta)?;
         let mut tx = self.begin_immediate().await?;
-        let currency_row = fetch_currency(&mut tx, currency).await?;
-        let old_balance = ensure_account(&mut tx, uid, currency).await?;
+        let coin_row = fetch_coin(&mut tx, coin).await?;
+        let old_balance = ensure_account(&mut tx, uid, coin).await?;
         if old_balance < delta {
             return Err(StorageError::InsufficientBalance {
                 uid: uid.to_string(),
-                currency: currency.to_string(),
+                coin: coin.to_string(),
                 available: old_balance,
                 required: delta,
             });
         }
         let new_balance = checked_sub(old_balance, delta)?;
-        let new_supply = checked_sub(currency_row.total_supply, delta)?;
+        let new_supply = checked_sub(coin_row.total_supply, delta)?;
 
-        set_account_balance(&mut tx, uid, currency, new_balance).await?;
-        set_total_supply(&mut tx, currency, new_supply).await?;
+        set_account_balance(&mut tx, uid, coin, new_balance).await?;
+        set_total_supply(&mut tx, coin, new_supply).await?;
         tx.commit().await.map_err(db)?;
         Ok(new_balance)
     }
 
-    async fn transfer(
+    async fn pay(
         &self,
         from: &str,
         to: &str,
-        currency: &str,
+        coin: &str,
         amount: i64,
-    ) -> Result<TransferResult, StorageError> {
+    ) -> Result<PayResult, StorageError> {
         validate_positive_amount(amount)?;
-        validate_transfer_parties(from, to)?;
+        validate_pay_parties(from, to)?;
         let mut tx = self.begin_immediate().await?;
-        fetch_currency(&mut tx, currency).await?;
+        fetch_coin(&mut tx, coin).await?;
 
-        let from_old = ensure_account(&mut tx, from, currency).await?;
+        let from_old = ensure_account(&mut tx, from, coin).await?;
         if from_old < amount {
             return Err(StorageError::InsufficientBalance {
                 uid: from.to_string(),
-                currency: currency.to_string(),
+                coin: coin.to_string(),
                 available: from_old,
                 required: amount,
             });
         }
-        let to_old = ensure_account(&mut tx, to, currency).await?;
+        let to_old = ensure_account(&mut tx, to, coin).await?;
         let from_new = checked_sub(from_old, amount)?;
         let to_new = checked_add(to_old, amount)?;
 
-        set_account_balance(&mut tx, from, currency, from_new).await?;
-        set_account_balance(&mut tx, to, currency, to_new).await?;
+        set_account_balance(&mut tx, from, coin, from_new).await?;
+        set_account_balance(&mut tx, to, coin, to_new).await?;
         tx.commit().await.map_err(db)?;
 
-        Ok(TransferResult {
+        Ok(PayResult {
             from_balance: from_new,
             to_balance: to_new,
         })
     }
 
-    async fn apply_transfer(
+    async fn apply_pay(
         &self,
         from: &str,
         to: &str,
-        currency: &str,
+        coin: &str,
         amount: i64,
         memo: Option<String>,
     ) -> Result<LedgerOutcome, StorageError> {
         validate_positive_amount(amount)?;
-        validate_transfer_parties(from, to)?;
+        validate_pay_parties(from, to)?;
         let mut tx = self.begin_immediate().await?;
-        fetch_currency(&mut tx, currency).await?;
+        fetch_coin(&mut tx, coin).await?;
 
-        let from_old = ensure_account(&mut tx, from, currency).await?;
+        let from_old = ensure_account(&mut tx, from, coin).await?;
         if from_old < amount {
             return Err(StorageError::InsufficientBalance {
                 uid: from.to_string(),
-                currency: currency.to_string(),
+                coin: coin.to_string(),
                 available: from_old,
                 required: amount,
             });
         }
-        let to_old = ensure_account(&mut tx, to, currency).await?;
+        let to_old = ensure_account(&mut tx, to, coin).await?;
         let from_new = checked_sub(from_old, amount)?;
         let to_new = checked_add(to_old, amount)?;
 
-        set_account_balance(&mut tx, from, currency, from_new).await?;
-        set_account_balance(&mut tx, to, currency, to_new).await?;
+        set_account_balance(&mut tx, from, coin, from_new).await?;
+        set_account_balance(&mut tx, to, coin, to_new).await?;
 
         let created_at = now();
         let transaction = Transaction {
             id: Uuid::new_v4().to_string(),
-            tx_type: TxType::Transfer,
+            tx_type: TxType::Pay,
             from: Some(from.to_string()),
             to: Some(to.to_string()),
             amount,
-            currency: currency.to_string(),
+            coin: coin.to_string(),
             memo,
             created_at,
         };
@@ -830,20 +830,20 @@ impl Storage for SqliteStorage {
         let events = vec![
             Event::balance_changed(
                 from,
-                currency,
+                coin,
                 from_old,
                 from_new,
                 -amount,
-                "transfer",
+                "pay",
                 created_at,
             ),
             Event::balance_changed(
                 to,
-                currency,
+                coin,
                 to_old,
                 to_new,
                 amount,
-                "transfer",
+                "pay",
                 created_at,
             ),
         ];
@@ -860,31 +860,31 @@ impl Storage for SqliteStorage {
         })
     }
 
-    async fn apply_mint(
+    async fn apply_add(
         &self,
         to: &str,
-        currency: &str,
+        coin: &str,
         amount: i64,
         memo: Option<String>,
     ) -> Result<LedgerOutcome, StorageError> {
         validate_positive_amount(amount)?;
         let mut tx = self.begin_immediate().await?;
-        let currency_row = fetch_currency(&mut tx, currency).await?;
-        let old_balance = ensure_account(&mut tx, to, currency).await?;
+        let coin_row = fetch_coin(&mut tx, coin).await?;
+        let old_balance = ensure_account(&mut tx, to, coin).await?;
         let new_balance = checked_add(old_balance, amount)?;
-        let new_supply = checked_add(currency_row.total_supply, amount)?;
+        let new_supply = checked_add(coin_row.total_supply, amount)?;
 
-        set_account_balance(&mut tx, to, currency, new_balance).await?;
-        set_total_supply(&mut tx, currency, new_supply).await?;
+        set_account_balance(&mut tx, to, coin, new_balance).await?;
+        set_total_supply(&mut tx, coin, new_supply).await?;
 
         let created_at = now();
         let transaction = Transaction {
             id: Uuid::new_v4().to_string(),
-            tx_type: TxType::Mint,
+            tx_type: TxType::Add,
             from: None,
             to: Some(to.to_string()),
             amount,
-            currency: currency.to_string(),
+            coin: coin.to_string(),
             memo,
             created_at,
         };
@@ -892,11 +892,11 @@ impl Storage for SqliteStorage {
 
         let event = Event::balance_changed(
             to,
-            currency,
+            coin,
             old_balance,
             new_balance,
             amount,
-            "mint",
+            "add",
             created_at,
         );
         insert_event(&mut tx, &event).await?;
@@ -910,39 +910,39 @@ impl Storage for SqliteStorage {
         })
     }
 
-    async fn apply_burn(
+    async fn apply_remove(
         &self,
         from: &str,
-        currency: &str,
+        coin: &str,
         amount: i64,
         memo: Option<String>,
     ) -> Result<LedgerOutcome, StorageError> {
         validate_positive_amount(amount)?;
         let mut tx = self.begin_immediate().await?;
-        let currency_row = fetch_currency(&mut tx, currency).await?;
-        let old_balance = ensure_account(&mut tx, from, currency).await?;
+        let coin_row = fetch_coin(&mut tx, coin).await?;
+        let old_balance = ensure_account(&mut tx, from, coin).await?;
         if old_balance < amount {
             return Err(StorageError::InsufficientBalance {
                 uid: from.to_string(),
-                currency: currency.to_string(),
+                coin: coin.to_string(),
                 available: old_balance,
                 required: amount,
             });
         }
         let new_balance = checked_sub(old_balance, amount)?;
-        let new_supply = checked_sub(currency_row.total_supply, amount)?;
+        let new_supply = checked_sub(coin_row.total_supply, amount)?;
 
-        set_account_balance(&mut tx, from, currency, new_balance).await?;
-        set_total_supply(&mut tx, currency, new_supply).await?;
+        set_account_balance(&mut tx, from, coin, new_balance).await?;
+        set_total_supply(&mut tx, coin, new_supply).await?;
 
         let created_at = now();
         let transaction = Transaction {
             id: Uuid::new_v4().to_string(),
-            tx_type: TxType::Burn,
+            tx_type: TxType::Remove,
             from: Some(from.to_string()),
             to: None,
             amount,
-            currency: currency.to_string(),
+            coin: coin.to_string(),
             memo,
             created_at,
         };
@@ -950,11 +950,11 @@ impl Storage for SqliteStorage {
 
         let event = Event::balance_changed(
             from,
-            currency,
+            coin,
             old_balance,
             new_balance,
             -amount,
-            "burn",
+            "remove",
             created_at,
         );
         insert_event(&mut tx, &event).await?;
@@ -970,8 +970,8 @@ impl Storage for SqliteStorage {
 
     async fn record_transaction(&self, tx: Transaction) -> Result<Transaction, StorageError> {
         let mut conn = self.pool.acquire().await.map_err(db)?;
-        if !currency_exists(&mut conn, &tx.currency).await? {
-            return Err(StorageError::CurrencyNotFound(tx.currency));
+        if !coin_exists(&mut conn, &tx.coin).await? {
+            return Err(StorageError::CoinNotFound(tx.coin));
         }
         insert_transaction(&mut conn, &tx).await?;
         Ok(tx)
@@ -980,13 +980,13 @@ impl Storage for SqliteStorage {
     async fn list_transactions(
         &self,
         uid: &str,
-        currency: &str,
+        coin: &str,
         limit: i64,
         cursor: Option<&str>,
     ) -> Result<Vec<Transaction>, StorageError> {
         let mut conn = self.pool.acquire().await.map_err(db)?;
-        if !currency_exists(&mut conn, currency).await? {
-            return Err(StorageError::CurrencyNotFound(currency.to_string()));
+        if !coin_exists(&mut conn, coin).await? {
+            return Err(StorageError::CoinNotFound(coin.to_string()));
         }
 
         let limit = limit.max(0);
@@ -997,7 +997,7 @@ impl Storage for SqliteStorage {
         let cursor_seq: Option<i64> = match cursor {
             Some(cursor) if !cursor.is_empty() => {
                 let row = sqlx::query(
-                    "SELECT seq, currency, from_uid, to_uid FROM transactions WHERE id = ?",
+                    "SELECT seq, coin, from_uid, to_uid FROM transactions WHERE id = ?",
                 )
                 .bind(cursor)
                 .fetch_optional(&mut *conn)
@@ -1007,10 +1007,10 @@ impl Storage for SqliteStorage {
                     return Err(StorageError::InvalidCursor(cursor.to_string()));
                 };
                 let seq: i64 = row.try_get("seq").map_err(db)?;
-                let tx_currency: String = row.try_get("currency").map_err(db)?;
+                let tx_coin: String = row.try_get("coin").map_err(db)?;
                 let from_uid: Option<String> = row.try_get("from_uid").map_err(db)?;
                 let to_uid: Option<String> = row.try_get("to_uid").map_err(db)?;
-                let touches = tx_currency == currency
+                let touches = tx_coin == coin
                     && (from_uid.as_deref() == Some(uid) || to_uid.as_deref() == Some(uid));
                 if !touches {
                     return Err(StorageError::InvalidCursor(cursor.to_string()));
@@ -1023,11 +1023,11 @@ impl Storage for SqliteStorage {
         let rows = match cursor_seq {
             Some(seq) => {
                 let sql = format!(
-                    "{SELECT_TRANSACTION} WHERE currency = ? AND (from_uid = ? OR to_uid = ?) \
+                    "{SELECT_TRANSACTION} WHERE coin = ? AND (from_uid = ? OR to_uid = ?) \
                      AND seq < ? ORDER BY seq DESC LIMIT ?"
                 );
                 sqlx::query(&sql)
-                    .bind(currency)
+                    .bind(coin)
                     .bind(uid)
                     .bind(uid)
                     .bind(seq)
@@ -1038,11 +1038,11 @@ impl Storage for SqliteStorage {
             }
             None => {
                 let sql = format!(
-                    "{SELECT_TRANSACTION} WHERE currency = ? AND (from_uid = ? OR to_uid = ?) \
+                    "{SELECT_TRANSACTION} WHERE coin = ? AND (from_uid = ? OR to_uid = ?) \
                      ORDER BY seq DESC LIMIT ?"
                 );
                 sqlx::query(&sql)
-                    .bind(currency)
+                    .bind(coin)
                     .bind(uid)
                     .bind(uid)
                     .bind(limit)
@@ -1460,8 +1460,8 @@ mod tests {
         ))
     }
 
-    fn star() -> Currency {
-        Currency {
+    fn star() -> Coin {
+        Coin {
             id: "star".to_string(),
             display_names: HashMap::from([("zh_CN".to_string(), "星星币".to_string())]),
             description: HashMap::new(),
@@ -1476,32 +1476,32 @@ mod tests {
     async fn ledger_operations_and_reload() {
         let path = temp_db("ledger");
         let storage = SqliteStorage::new(&path).await.unwrap();
-        storage.create_currency(star()).await.unwrap();
+        storage.create_coin(star()).await.unwrap();
         assert_eq!(
-            storage.get_main_currency().await.unwrap(),
+            storage.get_main_coin().await.unwrap(),
             Some("star".to_string())
         );
 
-        let minted = storage.apply_mint("alice", "star", 1000, None).await.unwrap();
-        assert_eq!(minted.to_balance, Some(1000));
+        let added = storage.apply_add("alice", "star", 1000, None).await.unwrap();
+        assert_eq!(added.to_balance, Some(1000));
         let moved = storage
-            .apply_transfer("alice", "bob", "star", 300, Some("gift".into()))
+            .apply_pay("alice", "bob", "star", 300, Some("gift".into()))
             .await
             .unwrap();
         assert_eq!(moved.from_balance, Some(700));
         assert_eq!(moved.to_balance, Some(300));
-        let burned = storage.apply_burn("bob", "star", 50, None).await.unwrap();
-        assert_eq!(burned.from_balance, Some(250));
+        let removed = storage.apply_remove("bob", "star", 50, None).await.unwrap();
+        assert_eq!(removed.from_balance, Some(250));
 
         let moved_again = storage
-            .apply_transfer("alice", "bob", "star", 25, None)
+            .apply_pay("alice", "bob", "star", 25, None)
             .await
             .unwrap();
         assert_eq!(moved_again.from_balance, Some(675));
         assert_eq!(moved_again.to_balance, Some(275));
 
-        let currency = storage.get_currency("star").await.unwrap();
-        assert_eq!(currency.total_supply, 950);
+        let coin = storage.get_coin("star").await.unwrap();
+        assert_eq!(coin.total_supply, 950);
         assert_eq!(storage.get_events("alice", 0).await.unwrap().len(), 3);
 
         let page1 = storage
@@ -1509,18 +1509,18 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(page1.len(), 2);
-        assert_eq!(page1[0].tx_type, TxType::Transfer);
+        assert_eq!(page1[0].tx_type, TxType::Pay);
         let page2 = storage
             .list_transactions("bob", "star", 2, Some(&page1[1].id))
             .await
             .unwrap();
         assert_eq!(page2.len(), 1);
-        assert_eq!(page2[0].tx_type, TxType::Transfer);
+        assert_eq!(page2[0].tx_type, TxType::Pay);
 
         let reloaded = SqliteStorage::new(&path).await.unwrap();
         assert_eq!(reloaded.get_balance("alice", "star").await.unwrap(), 675);
         assert_eq!(
-            reloaded.get_main_currency().await.unwrap(),
+            reloaded.get_main_coin().await.unwrap(),
             Some("star".into())
         );
 
@@ -1530,19 +1530,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn concurrent_transfers_do_not_lose_money() {
+    async fn concurrent_payments_do_not_lose_money() {
         use std::sync::Arc;
         let path = temp_db("concurrent");
         let storage = Arc::new(SqliteStorage::new(&path).await.unwrap());
-        storage.create_currency(star()).await.unwrap();
-        storage.apply_mint("alice", "star", 1000, None).await.unwrap();
+        storage.create_coin(star()).await.unwrap();
+        storage.apply_add("alice", "star", 1000, None).await.unwrap();
 
         let mut handles = Vec::new();
         for index in 0..20 {
             let storage = storage.clone();
             handles.push(tokio::spawn(async move {
                 storage
-                    .apply_transfer(
+                    .apply_pay(
                         "alice",
                         &format!("user-{index}"),
                         "star",
@@ -1557,8 +1557,8 @@ mod tests {
         }
 
         assert_eq!(storage.get_balance("alice", "star").await.unwrap(), 800);
-        let currency = storage.get_currency("star").await.unwrap();
-        assert_eq!(currency.total_supply, 1000);
+        let coin = storage.get_coin("star").await.unwrap();
+        assert_eq!(coin.total_supply, 1000);
         let alice_events = storage.get_events("alice", 0).await.unwrap();
         assert_eq!(alice_events.len(), 21);
         for index in 0..20 {
@@ -1577,16 +1577,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn currency_rename_cascades() {
+    async fn coin_rename_cascades() {
         let path = temp_db("rename");
         let storage = SqliteStorage::new(&path).await.unwrap();
-        storage.create_currency(star()).await.unwrap();
-        storage.apply_mint("alice", "star", 10, None).await.unwrap();
+        storage.create_coin(star()).await.unwrap();
+        storage.apply_add("alice", "star", 10, None).await.unwrap();
 
         let updated = storage
-            .update_currency(
+            .update_coin(
                 "star",
-                CurrencyUpdate {
+                CoinUpdate {
                     new_id: Some("gem".to_string()),
                     display_names: Some(HashMap::from([(
                         "en_US".to_string(),
@@ -1603,18 +1603,18 @@ mod tests {
             Some("Gem")
         );
         assert_eq!(updated.display_names.get("zh_CN").map(String::as_str), Some("星星币"));
-        assert_eq!(storage.get_main_currency().await.unwrap(), Some("gem".into()));
+        assert_eq!(storage.get_main_coin().await.unwrap(), Some("gem".into()));
         assert_eq!(storage.get_balance("alice", "gem").await.unwrap(), 10);
         assert!(matches!(
-            storage.get_currency("star").await,
-            Err(StorageError::CurrencyNotFound(_))
+            storage.get_coin("star").await,
+            Err(StorageError::CoinNotFound(_))
         ));
         let txs = storage
             .list_transactions("alice", "gem", 10, None)
             .await
             .unwrap();
         assert_eq!(txs.len(), 1);
-        assert_eq!(txs[0].currency, "gem");
+        assert_eq!(txs[0].coin, "gem");
 
         let reloaded = SqliteStorage::new(&path).await.unwrap();
         assert_eq!(reloaded.get_balance("alice", "gem").await.unwrap(), 10);

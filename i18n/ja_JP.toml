@@ -19,7 +19,7 @@
 "ctl.need_json" = "raw には JSON 引数が必要です"
 "ctl.raw_parse" = "raw JSON の解析に失敗しました: ${var:err}"
 "ctl.raw_missing_action" = "raw に action がありません"
-"ctl.currency_need_sub" = "currency にはサブコマンドが必要です"
+"ctl.coin_need_sub" = "coin にはサブコマンドが必要です"
 "ctl.bind_need_sub" = "bind にはサブコマンドが必要です"
 "ctl.unknown_update_opt" = "不明な update オプション: ${var:opt}"
 "ctl.amount_must_be_int" = "amount は整数でなければなりません: ${var:val}"

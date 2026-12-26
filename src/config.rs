@@ -19,7 +19,7 @@ pub struct Config {
     #[serde(default = "default_storage_id")]
     pub storage: String,
     #[serde(default)]
-    pub main_currency: Option<String>,
+    pub main_coin: Option<String>,
     #[serde(default)]
     pub auth: AuthConfig,
     #[serde(default)]
@@ -43,7 +43,7 @@ impl Default for Config {
         Self {
             storage_backends,
             storage: "default".to_string(),
-            main_currency: None,
+            main_coin: None,
             auth: AuthConfig::default(),
             server: ServerConfig {
                 listeners: vec![DEFAULT_UDS_PATH.to_string()],
@@ -164,7 +164,7 @@ impl Config {
 pub struct OldConfig {
     pub storage: StorageConfig,
     #[serde(default)]
-    pub main_currency: Option<String>,
+    pub main_coin: Option<String>,
     #[serde(default)]
     pub auth: AuthConfig,
     #[serde(default)]
@@ -376,7 +376,7 @@ pub fn load_or_init(path: &Path) -> Result<Config, ConfigError> {
                         Ok(old_config) => {
                             let mut new_config = Config::default();
                             new_config.auth = old_config.auth;
-                            new_config.main_currency = old_config.main_currency;
+                            new_config.main_coin = old_config.main_coin;
                             new_config.server = old_config.server;
                             new_config.bind = old_config.bind;
                             new_config.join = old_config.join;

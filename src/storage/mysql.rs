@@ -19,7 +19,7 @@ use super::{
     BalanceLeg, LedgerOutcome, Storage, StorageError, WalletBalance, WalletJoinRequest, WalletMembership,
 };
 use crate::models::{
-    Amount, Currency, CurrencyUpdate, Event, JoinClaim, Transaction as Tx, TxType, WalletSummary,
+    Amount, Coin, CoinUpdate, Event, JoinClaim, Transaction as Tx, TxType, WalletSummary,
 };
 use crate::storage::RemoveWalletOutcome;
 
@@ -31,7 +31,7 @@ pub(crate) fn map_db(err: sqlx::Error) -> StorageError {
 }
 
 const SCHEMA: &[&str] = &[
-    r#"CREATE TABLE IF NOT EXISTS currencies (
+    r#"CREATE TABLE IF NOT EXISTS coins (
   id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci PRIMARY KEY,
   display_names TEXT NOT NULL,
   description TEXT NOT NULL,
@@ -53,10 +53,10 @@ const SCHEMA: &[&str] = &[
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"#,
     r#"CREATE TABLE IF NOT EXISTS balances (
   wallet_id VARCHAR(64) NOT NULL,
-  currency VARCHAR(64) NOT NULL,
+  coin VARCHAR(64) NOT NULL,
   balance BIGINT NOT NULL DEFAULT 0,
   created_at DATETIME(6) NOT NULL,
-  PRIMARY KEY (wallet_id, currency)
+  PRIMARY KEY (wallet_id, coin)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"#,
     r#"CREATE TABLE IF NOT EXISTS transactions (
   id VARCHAR(64) PRIMARY KEY,
@@ -64,10 +64,10 @@ const SCHEMA: &[&str] = &[
   from_wallet VARCHAR(64),
   to_wallet VARCHAR(64),
   amount BIGINT NOT NULL,
-  currency VARCHAR(64) NOT NULL,
+  coin VARCHAR(64) NOT NULL,
   memo TEXT,
   created_at DATETIME(6) NOT NULL,
-  INDEX idx_tx_wallet (from_wallet, to_wallet, currency)
+  INDEX idx_tx_wallet (from_wallet, to_wallet, coin)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"#,
     r#"CREATE TABLE IF NOT EXISTS events (
   seq BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -196,10 +196,10 @@ impl MySqlStorage {
         Ok(())
     }
 
-    async fn ensure_currency(tx: &mut Transaction<'_, MySql>, cur: &str) -> Result<(), StorageError> {
-        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM currencies WHERE id=?").bind(cur)
+    async fn ensure_coin(tx: &mut Transaction<'_, MySql>, cur: &str) -> Result<(), StorageError> {
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM coins WHERE id=?").bind(cur)
             .fetch_one(&mut **tx).await.map_err(|e| StorageError::Backend(e.to_string()))?;
-        if n == 0 { return Err(StorageError::CurrencyNotFound(cur.into())); }
+        if n == 0 { return Err(StorageError::CoinNotFound(cur.into())); }
         Ok(())
     }
 }
@@ -245,159 +245,159 @@ impl MySqlStorage {
 
 
 impl Storage for MySqlStorage {
-    async fn create_currency(&self, c: Currency) -> Result<(), StorageError> {
-        let r = sqlx::query("INSERT INTO currencies(id,display_names,description,symbol,decimals,created_at,total_supply) VALUES(?,?,?,?,?,?,0)")
+    async fn create_coin(&self, c: Coin) -> Result<(), StorageError> {
+        let r = sqlx::query("INSERT INTO coins(id,display_names,description,symbol,decimals,created_at,total_supply) VALUES(?,?,?,?,?,?,0)")
             .bind(&c.id).bind(serde_json::to_string(&c.display_names)?).bind(serde_json::to_string(&c.description)?)
             .bind(&c.symbol).bind(c.decimals as i64).bind(fmt_ts(c.created_at))
             .execute(&self.pool).await;
         match r {
-            Err(sqlx::Error::Database(e)) if e.is_unique_violation() => Err(StorageError::CurrencyExists(c.id)),
+            Err(sqlx::Error::Database(e)) if e.is_unique_violation() => Err(StorageError::CoinExists(c.id)),
             Err(e) => Err(StorageError::Backend(e.to_string())),
             Ok(_) => Ok(()),
         }
     }
 
-    async fn get_currency(&self, id: &str) -> Result<Option<Currency>, StorageError> {
+    async fn get_coin(&self, id: &str) -> Result<Option<Coin>, StorageError> {
         let row: Option<(String, String, String, String, i64, String, i64)> =
-            sqlx::query_as("SELECT id,display_names,description,symbol,decimals,created_at,total_supply FROM currencies WHERE id=?")
+            sqlx::query_as("SELECT id,display_names,description,symbol,decimals,created_at,total_supply FROM coins WHERE id=?")
             .bind(id).fetch_optional(&self.pool).await.map_err(|e| StorageError::Backend(e.to_string()))?;
         row.map(cur_from_row).transpose()
     }
 
-    async fn list_currencies(&self) -> Result<Vec<Currency>, StorageError> {
+    async fn list_coins(&self) -> Result<Vec<Coin>, StorageError> {
         let rows: Vec<(String, String, String, String, i64, String, i64)> =
-            sqlx::query_as("SELECT id,display_names,description,symbol,decimals,created_at,total_supply FROM currencies ORDER BY id")
+            sqlx::query_as("SELECT id,display_names,description,symbol,decimals,created_at,total_supply FROM coins ORDER BY id")
             .fetch_all(&self.pool).await.map_err(|e| StorageError::Backend(e.to_string()))?;
         rows.into_iter().map(cur_from_row).collect()
     }
 
-    async fn update_currency(&self, id: &str, patch: CurrencyUpdate) -> Result<(), StorageError> {
+    async fn update_coin(&self, id: &str, patch: CoinUpdate) -> Result<(), StorageError> {
         let mut tx = self.begin().await?;
-        Self::ensure_currency(&mut tx, id).await?;
+        Self::ensure_coin(&mut tx, id).await?;
         let old_id = id.to_string();
         let new_id = patch.new_id.clone().filter(|s| !s.is_empty() && s != &old_id);
         let target = new_id.clone().unwrap_or_else(|| old_id.clone());
         if let Some(ref nid) = new_id {
-            let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM currencies WHERE id=?").bind(nid)
+            let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM coins WHERE id=?").bind(nid)
                 .fetch_one(&mut *tx).await.map_err(|e| StorageError::Backend(e.to_string()))?;
-            if n > 0 { return Err(StorageError::CurrencyExists(nid.clone())); }
+            if n > 0 { return Err(StorageError::CoinExists(nid.clone())); }
         }
         let dn = patch.display_names.map(|v| serde_json::to_string(&v)).transpose()?;
         let de = patch.description.map(|v| serde_json::to_string(&v)).transpose()?;
-        let r = sqlx::query("UPDATE currencies SET id=?, display_names=COALESCE(?,display_names), description=COALESCE(?,description), symbol=COALESCE(?,symbol), decimals=COALESCE(?,decimals) WHERE id=?")
+        let r = sqlx::query("UPDATE coins SET id=?, display_names=COALESCE(?,display_names), description=COALESCE(?,description), symbol=COALESCE(?,symbol), decimals=COALESCE(?,decimals) WHERE id=?")
             .bind(&target).bind(dn).bind(de).bind(patch.symbol).bind(patch.decimals.map(|v| v as i64)).bind(&old_id)
             .execute(&mut *tx).await.map_err(|e| StorageError::Backend(e.to_string()))?;
-        if r.rows_affected() == 0 { return Err(StorageError::CurrencyNotFound(old_id)); }
+        if r.rows_affected() == 0 { return Err(StorageError::CoinNotFound(old_id)); }
         if new_id.is_some() {
-            sqlx::query("UPDATE balances SET currency=? WHERE currency=?").bind(&target).bind(&old_id).execute(&mut *tx).await.ok();
-            sqlx::query("UPDATE transactions SET currency=? WHERE currency=?").bind(&target).bind(&old_id).execute(&mut *tx).await.ok();
-            sqlx::query("UPDATE qxeco_meta SET v=? WHERE k='main_currency' AND v=?").bind(&target).bind(&old_id).execute(&mut *tx).await.ok();
+            sqlx::query("UPDATE balances SET coin=? WHERE coin=?").bind(&target).bind(&old_id).execute(&mut *tx).await.ok();
+            sqlx::query("UPDATE transactions SET coin=? WHERE coin=?").bind(&target).bind(&old_id).execute(&mut *tx).await.ok();
+            sqlx::query("UPDATE qxeco_meta SET v=? WHERE k='main_coin' AND v=?").bind(&target).bind(&old_id).execute(&mut *tx).await.ok();
         }
         tx.commit().await.map_err(|e| StorageError::Backend(e.to_string()))?;
         Ok(())
     }
 
-    async fn delete_currency(&self, id: &str) -> Result<(), StorageError> {
-        let r = sqlx::query("DELETE FROM currencies WHERE id=?").bind(id).execute(&self.pool).await
+    async fn delete_coin(&self, id: &str) -> Result<(), StorageError> {
+        let r = sqlx::query("DELETE FROM coins WHERE id=?").bind(id).execute(&self.pool).await
             .map_err(|e| StorageError::Backend(e.to_string()))?;
-        if r.rows_affected() == 0 { return Err(StorageError::CurrencyNotFound(id.into())); }
-        sqlx::query("DELETE FROM qxeco_meta WHERE k='main_currency' AND v=?").bind(id).execute(&self.pool).await.ok();
+        if r.rows_affected() == 0 { return Err(StorageError::CoinNotFound(id.into())); }
+        sqlx::query("DELETE FROM qxeco_meta WHERE k='main_coin' AND v=?").bind(id).execute(&self.pool).await.ok();
         Ok(())
     }
 
-    async fn get_main_currency(&self) -> Result<Option<String>, StorageError> {
-        Ok(sqlx::query_scalar("SELECT v FROM qxeco_meta WHERE k='main_currency'").fetch_optional(&self.pool).await.map_err(|e| StorageError::Backend(e.to_string()))?)
+    async fn get_main_coin(&self) -> Result<Option<String>, StorageError> {
+        Ok(sqlx::query_scalar("SELECT v FROM qxeco_meta WHERE k='main_coin'").fetch_optional(&self.pool).await.map_err(|e| StorageError::Backend(e.to_string()))?)
     }
 
-    async fn set_main_currency(&self, id: &str) -> Result<(), StorageError> {
-        if self.get_currency(id).await?.is_none() { return Err(StorageError::CurrencyNotFound(id.into())); }
-        sqlx::query("INSERT INTO qxeco_meta(k,v) VALUES('main_currency',?) ON DUPLICATE KEY UPDATE v=VALUES(v)")
+    async fn set_main_coin(&self, id: &str) -> Result<(), StorageError> {
+        if self.get_coin(id).await?.is_none() { return Err(StorageError::CoinNotFound(id.into())); }
+        sqlx::query("INSERT INTO qxeco_meta(k,v) VALUES('main_coin',?) ON DUPLICATE KEY UPDATE v=VALUES(v)")
             .bind(id).execute(&self.pool).await.map_err(|e| StorageError::Backend(e.to_string()))?;
         Ok(())
     }
 
-    async fn get_balance(&self, wallet_id: &str, currency: &str) -> Result<Option<WalletBalance>, StorageError> {
-        let row: Option<(i64, String)> = sqlx::query_as("SELECT balance,created_at FROM balances WHERE wallet_id=? AND currency=?")
-            .bind(wallet_id).bind(currency).fetch_optional(&self.pool).await.map_err(|e| StorageError::Backend(e.to_string()))?;
-        Ok(row.map(|(b, c)| WalletBalance { wallet_id: wallet_id.into(), currency: currency.into(), balance: b, created_at: parse_ts(c) }))
+    async fn get_balance(&self, wallet_id: &str, coin: &str) -> Result<Option<WalletBalance>, StorageError> {
+        let row: Option<(i64, String)> = sqlx::query_as("SELECT balance,created_at FROM balances WHERE wallet_id=? AND coin=?")
+            .bind(wallet_id).bind(coin).fetch_optional(&self.pool).await.map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(row.map(|(b, c)| WalletBalance { wallet_id: wallet_id.into(), coin: coin.into(), balance: b, created_at: parse_ts(c) }))
     }
 
     async fn list_balances(&self, wallet_id: &str) -> Result<Vec<WalletBalance>, StorageError> {
-        let rows: Vec<(String, i64, String)> = sqlx::query_as("SELECT currency,balance,created_at FROM balances WHERE wallet_id=? ORDER BY currency")
+        let rows: Vec<(String, i64, String)> = sqlx::query_as("SELECT coin,balance,created_at FROM balances WHERE wallet_id=? ORDER BY coin")
             .bind(wallet_id).fetch_all(&self.pool).await.map_err(|e| StorageError::Backend(e.to_string()))?;
-        Ok(rows.into_iter().map(|(c, b, t)| WalletBalance { wallet_id: wallet_id.into(), currency: c, balance: b, created_at: parse_ts(t) }).collect())
+        Ok(rows.into_iter().map(|(c, b, t)| WalletBalance { wallet_id: wallet_id.into(), coin: c, balance: b, created_at: parse_ts(t) }).collect())
     }
 
-    async fn apply_transfer(&self, from: &str, to: &str, currency: &str, amount: Amount, memo: Option<&str>) -> Result<LedgerOutcome, StorageError> {
+    async fn apply_pay(&self, from: &str, to: &str, coin: &str, amount: Amount, memo: Option<&str>) -> Result<LedgerOutcome, StorageError> {
         if amount <= 0 { return Err(StorageError::InvalidAmount("amount must be a positive integer".into())); }
         let mut tx = self.begin().await?;
         Self::ensure_wallet(&mut tx, from).await?;
         Self::ensure_wallet(&mut tx, to).await?;
-        Self::ensure_currency(&mut tx, currency).await?;
-        let old_from: Option<(i64,)> = sqlx::query_as("SELECT balance FROM balances WHERE wallet_id=? AND currency=? FOR UPDATE").bind(from).bind(currency).fetch_optional(&mut *tx).await?;
+        Self::ensure_coin(&mut tx, coin).await?;
+        let old_from: Option<(i64,)> = sqlx::query_as("SELECT balance FROM balances WHERE wallet_id=? AND coin=? FOR UPDATE").bind(from).bind(coin).fetch_optional(&mut *tx).await?;
         let old_from = old_from.map(|x| x.0).unwrap_or(0);
         if old_from < amount { return Err(StorageError::InsufficientBalance { available: old_from, required: amount }); }
-        let old_to: Option<(i64,)> = sqlx::query_as("SELECT balance FROM balances WHERE wallet_id=? AND currency=? FOR UPDATE").bind(to).bind(currency).fetch_optional(&mut *tx).await?;
+        let old_to: Option<(i64,)> = sqlx::query_as("SELECT balance FROM balances WHERE wallet_id=? AND coin=? FOR UPDATE").bind(to).bind(coin).fetch_optional(&mut *tx).await?;
         let old_to = old_to.map(|x| x.0).unwrap_or(0);
         let new_from = old_from.checked_sub(amount).ok_or_else(|| StorageError::InvalidAmount("balance underflow".into()))?;
         let new_to = old_to.checked_add(amount).ok_or_else(|| StorageError::InvalidAmount("balance overflow".into()))?;
-        upsert_balance(&mut tx, from, currency, new_from).await?;
-        upsert_balance(&mut tx, to, currency, new_to).await?;
-        let t = insert_tx(&mut tx, TxType::Transfer, Some(from), Some(to), currency, amount, memo).await?;
-        let e1 = Event::balance_changed(from, currency, old_from, new_from, -amount, "transfer");
-        let e2 = Event::balance_changed(to, currency, old_to, new_to, amount, "transfer");
+        upsert_balance(&mut tx, from, coin, new_from).await?;
+        upsert_balance(&mut tx, to, coin, new_to).await?;
+        let t = insert_tx(&mut tx, TxType::Pay, Some(from), Some(to), coin, amount, memo).await?;
+        let e1 = Event::balance_changed(from, coin, old_from, new_from, -amount, "pay");
+        let e2 = Event::balance_changed(to, coin, old_to, new_to, amount, "pay");
         insert_event(&mut tx, from, &e1).await?;
         insert_event(&mut tx, to, &e2).await?;
         tx.commit().await?;
         Ok(LedgerOutcome {
             tx: t,
             legs: vec![
-                BalanceLeg { wallet_id: from.into(), currency: currency.into(), old_balance: old_from, new_balance: new_from, delta: -amount },
-                BalanceLeg { wallet_id: to.into(), currency: currency.into(), old_balance: old_to, new_balance: new_to, delta: amount },
+                BalanceLeg { wallet_id: from.into(), coin: coin.into(), old_balance: old_from, new_balance: new_from, delta: -amount },
+                BalanceLeg { wallet_id: to.into(), coin: coin.into(), old_balance: old_to, new_balance: new_to, delta: amount },
             ],
             events: vec![e1, e2],
         })
     }
 
-    async fn apply_mint(&self, to: &str, currency: &str, amount: Amount, memo: Option<&str>) -> Result<LedgerOutcome, StorageError> {
+    async fn apply_add(&self, to: &str, coin: &str, amount: Amount, memo: Option<&str>) -> Result<LedgerOutcome, StorageError> {
         if amount <= 0 { return Err(StorageError::InvalidAmount("amount must be a positive integer".into())); }
         let mut tx = self.begin().await?;
         Self::ensure_wallet(&mut tx, to).await?;
-        Self::ensure_currency(&mut tx, currency).await?;
-        let old: Option<(i64,)> = sqlx::query_as("SELECT balance FROM balances WHERE wallet_id=? AND currency=? FOR UPDATE").bind(to).bind(currency).fetch_optional(&mut *tx).await?;
+        Self::ensure_coin(&mut tx, coin).await?;
+        let old: Option<(i64,)> = sqlx::query_as("SELECT balance FROM balances WHERE wallet_id=? AND coin=? FOR UPDATE").bind(to).bind(coin).fetch_optional(&mut *tx).await?;
         let old = old.map(|x| x.0).unwrap_or(0);
         let new = old.checked_add(amount).ok_or_else(|| StorageError::InvalidAmount("balance overflow".into()))?;
-        upsert_balance(&mut tx, to, currency, new).await?;
-        sqlx::query("UPDATE currencies SET total_supply=total_supply+? WHERE id=?").bind(amount).bind(currency).execute(&mut *tx).await?;
-        let t = insert_tx(&mut tx, TxType::Mint, None, Some(to), currency, amount, memo).await?;
-        let e = Event::balance_changed(to, currency, old, new, amount, "mint");
+        upsert_balance(&mut tx, to, coin, new).await?;
+        sqlx::query("UPDATE coins SET total_supply=total_supply+? WHERE id=?").bind(amount).bind(coin).execute(&mut *tx).await?;
+        let t = insert_tx(&mut tx, TxType::Add, None, Some(to), coin, amount, memo).await?;
+        let e = Event::balance_changed(to, coin, old, new, amount, "add");
         insert_event(&mut tx, to, &e).await?;
         tx.commit().await?;
-        Ok(LedgerOutcome { tx: t, legs: vec![BalanceLeg { wallet_id: to.into(), currency: currency.into(), old_balance: old, new_balance: new, delta: amount }], events: vec![e] })
+        Ok(LedgerOutcome { tx: t, legs: vec![BalanceLeg { wallet_id: to.into(), coin: coin.into(), old_balance: old, new_balance: new, delta: amount }], events: vec![e] })
     }
 
-    async fn apply_burn(&self, from: &str, currency: &str, amount: Amount, memo: Option<&str>) -> Result<LedgerOutcome, StorageError> {
+    async fn apply_remove(&self, from: &str, coin: &str, amount: Amount, memo: Option<&str>) -> Result<LedgerOutcome, StorageError> {
         if amount <= 0 { return Err(StorageError::InvalidAmount("amount must be a positive integer".into())); }
         let mut tx = self.begin().await?;
         Self::ensure_wallet(&mut tx, from).await?;
-        Self::ensure_currency(&mut tx, currency).await?;
-        let old: Option<(i64,)> = sqlx::query_as("SELECT balance FROM balances WHERE wallet_id=? AND currency=? FOR UPDATE").bind(from).bind(currency).fetch_optional(&mut *tx).await?;
+        Self::ensure_coin(&mut tx, coin).await?;
+        let old: Option<(i64,)> = sqlx::query_as("SELECT balance FROM balances WHERE wallet_id=? AND coin=? FOR UPDATE").bind(from).bind(coin).fetch_optional(&mut *tx).await?;
         let old = old.map(|x| x.0).unwrap_or(0);
         if old < amount { return Err(StorageError::InsufficientBalance { available: old, required: amount }); }
         let new = old - amount;
-        upsert_balance(&mut tx, from, currency, new).await?;
-        sqlx::query("UPDATE currencies SET total_supply=total_supply-? WHERE id=?").bind(amount).bind(currency).execute(&mut *tx).await?;
-        let t = insert_tx(&mut tx, TxType::Burn, Some(from), None, currency, amount, memo).await?;
-        let e = Event::balance_changed(from, currency, old, new, -amount, "burn");
+        upsert_balance(&mut tx, from, coin, new).await?;
+        sqlx::query("UPDATE coins SET total_supply=total_supply-? WHERE id=?").bind(amount).bind(coin).execute(&mut *tx).await?;
+        let t = insert_tx(&mut tx, TxType::Remove, Some(from), None, coin, amount, memo).await?;
+        let e = Event::balance_changed(from, coin, old, new, -amount, "remove");
         insert_event(&mut tx, from, &e).await?;
         tx.commit().await?;
-        Ok(LedgerOutcome { tx: t, legs: vec![BalanceLeg { wallet_id: from.into(), currency: currency.into(), old_balance: old, new_balance: new, delta: -amount }], events: vec![e] })
+        Ok(LedgerOutcome { tx: t, legs: vec![BalanceLeg { wallet_id: from.into(), coin: coin.into(), old_balance: old, new_balance: new, delta: -amount }], events: vec![e] })
     }
 
-    async fn list_transactions(&self, wallet_id: &str, currency: &str, limit: usize, cursor: Option<&str>) -> Result<Vec<Tx>, StorageError> {
+    async fn list_transactions(&self, wallet_id: &str, coin: &str, limit: usize, cursor: Option<&str>) -> Result<Vec<Tx>, StorageError> {
         let rows: Vec<(String, String, Option<String>, Option<String>, i64, String, Option<String>, String)> =
-            sqlx::query_as("SELECT id,tx_type,from_wallet,to_wallet,amount,currency,memo,DATE_FORMAT(created_at,'%Y-%m-%dT%H:%i:%s.%fZ') FROM transactions WHERE (from_wallet=? OR to_wallet=?) AND currency=? AND id>? ORDER BY id LIMIT ?")
-            .bind(wallet_id).bind(wallet_id).bind(currency).bind(cursor.unwrap_or("")).bind(limit as i64)
+            sqlx::query_as("SELECT id,tx_type,from_wallet,to_wallet,amount,coin,memo,DATE_FORMAT(created_at,'%Y-%m-%dT%H:%i:%s.%fZ') FROM transactions WHERE (from_wallet=? OR to_wallet=?) AND coin=? AND id>? ORDER BY id LIMIT ?")
+            .bind(wallet_id).bind(wallet_id).bind(coin).bind(cursor.unwrap_or("")).bind(limit as i64)
             .fetch_all(&self.pool).await.map_err(|e| StorageError::Backend(e.to_string()))?;
         if cursor.is_some() && rows.is_empty() {
             let exists: Option<(String,)> = sqlx::query_as("SELECT id FROM transactions WHERE id=?").bind(cursor.unwrap_or("")).fetch_optional(&self.pool).await?;
@@ -406,9 +406,9 @@ impl Storage for MySqlStorage {
         rows.into_iter().map(tx_from_row).collect()
     }
 
-    async fn record_transaction(&self, typ: TxType, from: Option<&str>, to: Option<&str>, currency: &str, amount: Amount, memo: Option<&str>) -> Result<Tx, StorageError> {
+    async fn record_transaction(&self, typ: TxType, from: Option<&str>, to: Option<&str>, coin: &str, amount: Amount, memo: Option<&str>) -> Result<Tx, StorageError> {
         let mut tx = self.begin().await?;
-        let t = insert_tx(&mut tx, typ, from, to, currency, amount, memo).await?;
+        let t = insert_tx(&mut tx, typ, from, to, coin, amount, memo).await?;
         tx.commit().await?;
         Ok(t)
     }
@@ -530,8 +530,8 @@ impl Storage for MySqlStorage {
 }
 
 
-fn cur_from_row((id, dn, de, sym, dec, ca, ts): (String, String, String, String, i64, String, i64)) -> Result<Currency, StorageError> {
-    Ok(Currency {
+fn cur_from_row((id, dn, de, sym, dec, ca, ts): (String, String, String, String, i64, String, i64)) -> Result<Coin, StorageError> {
+    Ok(Coin {
         id,
         display_names: serde_json::from_str(&dn)?,
         description: serde_json::from_str(&de)?,
@@ -544,7 +544,7 @@ fn cur_from_row((id, dn, de, sym, dec, ca, ts): (String, String, String, String,
 
 
 async fn upsert_balance(tx: &mut Transaction<'_, MySql>, wid: &str, cur: &str, new: i64) -> Result<(), StorageError> {
-    sqlx::query("INSERT INTO balances(wallet_id,currency,balance,created_at) VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE balance=?")
+    sqlx::query("INSERT INTO balances(wallet_id,coin,balance,created_at) VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE balance=?")
         .bind(wid).bind(cur).bind(new).bind(fmt_ts(Utc::now())).bind(new)
         .execute(&mut **tx).await?;
     Ok(())
@@ -555,15 +555,15 @@ async fn insert_tx(
     typ: TxType,
     from: Option<&str>,
     to: Option<&str>,
-    currency: &str,
+    coin: &str,
     amount: Amount,
     memo: Option<&str>,
 ) -> Result<Tx, StorageError> {
     let id = format!("tx-{:016x}", Utc::now().timestamp_nanos_opt().unwrap_or(0) as u64);
-    sqlx::query("INSERT INTO transactions(id,tx_type,from_wallet,to_wallet,amount,currency,memo,created_at) VALUES(?,?,?,?,?,?,?,?)")
-        .bind(&id).bind(serde_json::to_string(&typ)?.trim_matches('"')).bind(from).bind(to).bind(amount).bind(currency).bind(memo).bind(fmt_ts(Utc::now()))
+    sqlx::query("INSERT INTO transactions(id,tx_type,from_wallet,to_wallet,amount,coin,memo,created_at) VALUES(?,?,?,?,?,?,?,?)")
+        .bind(&id).bind(serde_json::to_string(&typ)?.trim_matches('"')).bind(from).bind(to).bind(amount).bind(coin).bind(memo).bind(fmt_ts(Utc::now()))
         .execute(&mut **tx).await?;
-    Ok(Tx { id, tx_type: typ, from_wallet: from.map(|s| s.into()), to_wallet: to.map(|s| s.into()), amount, currency: currency.into(), memo: memo.map(|s| s.into()), created_at: Utc::now() })
+    Ok(Tx { id, tx_type: typ, from_wallet: from.map(|s| s.into()), to_wallet: to.map(|s| s.into()), amount, coin: coin.into(), memo: memo.map(|s| s.into()), created_at: Utc::now() })
 }
 
 async fn insert_event(tx: &mut Transaction<'_, MySql>, wallet_id: &str, e: &Event) -> Result<(), StorageError> {
@@ -573,7 +573,7 @@ async fn insert_event(tx: &mut Transaction<'_, MySql>, wallet_id: &str, e: &Even
     Ok(())
 }
 
-fn tx_from_row((id, typ, from, to, amount, currency, memo, ca): (String, String, Option<String>, Option<String>, i64, String, Option<String>, String)) -> Result<Tx, StorageError> {
+fn tx_from_row((id, typ, from, to, amount, coin, memo, ca): (String, String, Option<String>, Option<String>, i64, String, Option<String>, String)) -> Result<Tx, StorageError> {
     let tx_type: TxType = serde_json::from_str(&format!("\"{typ}\""))?;
-    Ok(Tx { id, tx_type, from_wallet: from, to_wallet: to, amount, currency, memo, created_at: parse_ts(ca) })
+    Ok(Tx { id, tx_type, from_wallet: from, to_wallet: to, amount, coin, memo, created_at: parse_ts(ca) })
 }

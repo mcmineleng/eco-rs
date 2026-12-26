@@ -9,19 +9,19 @@ use tokio::sync::RwLock;
 use uuid::Uuid;
 
 use crate::models::{
-    now, Account, Currency, CurrencyUpdate, Event, LedgerOutcome, Transaction, TransferResult,
+    now, Account, Coin, CoinUpdate, Event, LedgerOutcome, Transaction, PayResult,
     TxType, WalletJoinRequest, WalletMembership, WalletSummary,
 };
 use crate::storage::{
     checked_add, checked_sub, validate_non_negative_amount, validate_positive_amount,
-    validate_transfer_parties, RemoveWalletOutcome, Storage, StorageError,
+    validate_pay_parties, RemoveWalletOutcome, Storage, StorageError,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 struct JsonState {
     #[serde(default)]
-    currencies: Vec<Currency>,
-    /// uid -> currency -> account
+    coins: Vec<Coin>,
+    /// uid -> coin -> account
     #[serde(default)]
     accounts: BTreeMap<String, BTreeMap<String, Account>>,
     #[serde(default)]
@@ -29,7 +29,7 @@ struct JsonState {
     #[serde(default)]
     events: Vec<StoredEvent>,
     #[serde(default)]
-    main_currency: Option<String>,
+    main_coin: Option<String>,
     /// wallet_id -> platform_uid -> 是否默认
     #[serde(default)]
     wallets: BTreeMap<String, BTreeMap<String, bool>>,
@@ -48,43 +48,43 @@ struct StoredEvent {
 }
 
 impl JsonState {
-    fn find_currency(&self, id: &str) -> Option<&Currency> {
-        self.currencies.iter().find(|currency| currency.id == id)
+    fn find_coin(&self, id: &str) -> Option<&Coin> {
+        self.coins.iter().find(|coin| coin.id == id)
     }
 
-    fn find_currency_mut(&mut self, id: &str) -> Option<&mut Currency> {
-        self.currencies.iter_mut().find(|currency| currency.id == id)
+    fn find_coin_mut(&mut self, id: &str) -> Option<&mut Coin> {
+        self.coins.iter_mut().find(|coin| coin.id == id)
     }
 
-    fn ensure_currency(&self, id: &str) -> Result<(), StorageError> {
-        if self.find_currency(id).is_some() {
+    fn ensure_coin(&self, id: &str) -> Result<(), StorageError> {
+        if self.find_coin(id).is_some() {
             Ok(())
         } else {
-            Err(StorageError::CurrencyNotFound(id.to_string()))
+            Err(StorageError::CoinNotFound(id.to_string()))
         }
     }
 
-    fn account(&self, uid: &str, currency: &str) -> Option<&Account> {
+    fn account(&self, uid: &str, coin: &str) -> Option<&Account> {
         self.accounts
             .get(uid)
-            .and_then(|accounts| accounts.get(currency))
+            .and_then(|accounts| accounts.get(coin))
     }
 
-    fn account_mut(&mut self, uid: &str, currency: &str) -> Option<&mut Account> {
+    fn account_mut(&mut self, uid: &str, coin: &str) -> Option<&mut Account> {
         self.accounts
             .get_mut(uid)
-            .and_then(|accounts| accounts.get_mut(currency))
+            .and_then(|accounts| accounts.get_mut(coin))
     }
 
-    /// Create the account lazily if it does not exist. The currency must exist.
-    fn ensure_account(&mut self, uid: &str, currency: &str) -> Result<(), StorageError> {
-        self.ensure_currency(currency)?;
+    /// Create the account lazily if it does not exist. The coin must exist.
+    fn ensure_account(&mut self, uid: &str, coin: &str) -> Result<(), StorageError> {
+        self.ensure_coin(coin)?;
         let accounts = self.accounts.entry(uid.to_string()).or_default();
         accounts
-            .entry(currency.to_string())
+            .entry(coin.to_string())
             .or_insert_with(|| Account {
                 uid: uid.to_string(),
-                currency: currency.to_string(),
+                coin: coin.to_string(),
                 balance: 0,
                 frozen: 0,
                 created_at: now(),
@@ -443,98 +443,98 @@ async fn persist_state(path: &Path, state: &JsonState) -> Result<(), StorageErro
     Ok(())
 }
 
-fn validate_currency_id(id: &str) -> Result<(), StorageError> {
+fn validate_coin_id(id: &str) -> Result<(), StorageError> {
     if id.is_empty() {
         Err(StorageError::InvalidOperation(
-            "currency id must not be empty".to_string(),
+            "coin id must not be empty".to_string(),
         ))
     } else {
         Ok(())
     }
 }
 
-fn transaction_touches(tx: &Transaction, uid: &str, currency: &str) -> bool {
-    tx.currency == currency
+fn transaction_touches(tx: &Transaction, uid: &str, coin: &str) -> bool {
+    tx.coin == coin
         && (tx.from.as_deref() == Some(uid) || tx.to.as_deref() == Some(uid))
 }
 
 #[async_trait]
 impl Storage for JsonStorage {
-    async fn create_currency(&self, currency: Currency) -> Result<Currency, StorageError> {
-        validate_currency_id(&currency.id)?;
+    async fn create_coin(&self, coin: Coin) -> Result<Coin, StorageError> {
+        validate_coin_id(&coin.id)?;
         // Hold the write lock across persist + publish so concurrent writers
         // cannot overwrite each other's committed state.
         let mut guard = self.state.write().await;
         let mut next = guard.clone();
-        if next.find_currency(&currency.id).is_some() {
-            return Err(StorageError::CurrencyExists(currency.id));
+        if next.find_coin(&coin.id).is_some() {
+            return Err(StorageError::CoinExists(coin.id));
         }
-        if next.main_currency.is_none() {
-            next.main_currency = Some(currency.id.clone());
+        if next.main_coin.is_none() {
+            next.main_coin = Some(coin.id.clone());
         }
-        next.currencies.push(currency.clone());
+        next.coins.push(coin.clone());
         persist_state(&self.path, &next).await?;
         *guard = next;
-        Ok(currency)
+        Ok(coin)
     }
 
-    async fn get_currency(&self, id: &str) -> Result<Currency, StorageError> {
+    async fn get_coin(&self, id: &str) -> Result<Coin, StorageError> {
         let state = self.state.read().await;
         state
-            .find_currency(id)
+            .find_coin(id)
             .cloned()
-            .ok_or_else(|| StorageError::CurrencyNotFound(id.to_string()))
+            .ok_or_else(|| StorageError::CoinNotFound(id.to_string()))
     }
 
-    async fn list_currencies(&self) -> Result<Vec<Currency>, StorageError> {
-        Ok(self.state.read().await.currencies.clone())
+    async fn list_coins(&self) -> Result<Vec<Coin>, StorageError> {
+        Ok(self.state.read().await.coins.clone())
     }
 
-    async fn update_currency(
+    async fn update_coin(
         &self,
         id: &str,
-        update: CurrencyUpdate,
-    ) -> Result<Currency, StorageError> {
+        update: CoinUpdate,
+    ) -> Result<Coin, StorageError> {
         let mut guard = self.state.write().await;
         if update.is_empty() {
             return guard
-                .find_currency(id)
+                .find_coin(id)
                 .cloned()
-                .ok_or_else(|| StorageError::CurrencyNotFound(id.to_string()));
+                .ok_or_else(|| StorageError::CoinNotFound(id.to_string()));
         }
         let mut next = guard.clone();
 
         if let Some(new_id) = update.new_id.as_deref() {
-            validate_currency_id(new_id)?;
+            validate_coin_id(new_id)?;
         }
 
         let index = next
-            .currencies
+            .coins
             .iter()
-            .position(|currency| currency.id == id)
-            .ok_or_else(|| StorageError::CurrencyNotFound(id.to_string()))?;
-        let old_id = next.currencies[index].id.clone();
+            .position(|coin| coin.id == id)
+            .ok_or_else(|| StorageError::CoinNotFound(id.to_string()))?;
+        let old_id = next.coins[index].id.clone();
 
         if let Some(new_id) = update.new_id.clone() {
             if new_id != old_id {
-                if next.find_currency(&new_id).is_some() {
-                    return Err(StorageError::CurrencyExists(new_id));
+                if next.find_coin(&new_id).is_some() {
+                    return Err(StorageError::CoinExists(new_id));
                 }
 
-                // Cascade the account currency key. If an orphaned destination
+                // Cascade the account coin key. If an orphaned destination
                 // bucket already exists, merge would hide funds, so refuse.
                 let uids: Vec<String> = next.accounts.keys().cloned().collect();
                 for uid in &uids {
                     if let Some(accounts) = next.accounts.get(uid) {
                         if accounts.contains_key(&new_id) {
-                            return Err(StorageError::CurrencyExists(new_id));
+                            return Err(StorageError::CoinExists(new_id));
                         }
                     }
                 }
                 for uid in &uids {
                     if let Some(accounts) = next.accounts.get_mut(uid) {
                         if let Some(mut account) = accounts.remove(&old_id) {
-                            account.currency = new_id.clone();
+                            account.coin = new_id.clone();
                             accounts.insert(new_id.clone(), account);
                         }
                     }
@@ -542,67 +542,67 @@ impl Storage for JsonStorage {
                 next.accounts.retain(|_, accounts| !accounts.is_empty());
 
                 for tx in &mut next.transactions {
-                    if tx.currency == old_id {
-                        tx.currency = new_id.clone();
+                    if tx.coin == old_id {
+                        tx.coin = new_id.clone();
                     }
                 }
                 for stored in &mut next.events {
                     if stored.event.event == "balance_changed" {
                         if let Some(object) = stored.event.data.as_object_mut() {
-                            if object.get("currency").and_then(Value::as_str)
+                            if object.get("coin").and_then(Value::as_str)
                                 == Some(old_id.as_str())
                             {
-                                object.insert("currency".to_string(), Value::String(new_id.clone()));
+                                object.insert("coin".to_string(), Value::String(new_id.clone()));
                             }
                         }
                     }
                 }
-                if next.main_currency.as_deref() == Some(old_id.as_str()) {
-                    next.main_currency = Some(new_id.clone());
+                if next.main_coin.as_deref() == Some(old_id.as_str()) {
+                    next.main_coin = Some(new_id.clone());
                 }
-                next.currencies[index].id = new_id;
+                next.coins[index].id = new_id;
             }
         }
 
-        let currency = &mut next.currencies[index];
+        let coin = &mut next.coins[index];
         if let Some(names) = update.display_names {
-            currency.display_names.extend(names);
+            coin.display_names.extend(names);
         }
         if let Some(desc) = update.description {
-            currency.description.extend(desc);
+            coin.description.extend(desc);
         }
         if let Some(symbol) = update.symbol {
-            currency.symbol = symbol;
+            coin.symbol = symbol;
         }
         if let Some(decimals) = update.decimals {
-            currency.decimals = decimals;
+            coin.decimals = decimals;
         }
-        let updated = currency.clone();
+        let updated = coin.clone();
 
         persist_state(&self.path, &next).await?;
         *guard = next;
         Ok(updated)
     }
 
-    async fn delete_currency(&self, id: &str) -> Result<(), StorageError> {
+    async fn delete_coin(&self, id: &str) -> Result<(), StorageError> {
         let mut guard = self.state.write().await;
-        if guard.find_currency(id).is_none() {
-            return Err(StorageError::CurrencyNotFound(id.to_string()));
+        if guard.find_coin(id).is_none() {
+            return Err(StorageError::CoinNotFound(id.to_string()));
         }
         let mut next = guard.clone();
 
-        next.currencies.retain(|currency| currency.id != id);
+        next.coins.retain(|coin| coin.id != id);
         for accounts in next.accounts.values_mut() {
             accounts.remove(id);
         }
         next.accounts.retain(|_, accounts| !accounts.is_empty());
-        next.transactions.retain(|tx| tx.currency != id);
+        next.transactions.retain(|tx| tx.coin != id);
         next.events.retain(|stored| {
             !(stored.event.event == "balance_changed"
-                && stored.event.data.get("currency").and_then(Value::as_str) == Some(id))
+                && stored.event.data.get("coin").and_then(Value::as_str) == Some(id))
         });
-        if next.main_currency.as_deref() == Some(id) {
-            next.main_currency = None;
+        if next.main_coin.as_deref() == Some(id) {
+            next.main_coin = None;
         }
 
         persist_state(&self.path, &next).await?;
@@ -610,18 +610,18 @@ impl Storage for JsonStorage {
         Ok(())
     }
 
-    async fn get_main_currency(&self) -> Result<Option<String>, StorageError> {
-        Ok(self.state.read().await.main_currency.clone())
+    async fn get_main_coin(&self) -> Result<Option<String>, StorageError> {
+        Ok(self.state.read().await.main_coin.clone())
     }
 
-    async fn set_main_currency(&self, id: &str) -> Result<(), StorageError> {
-        validate_currency_id(id)?;
+    async fn set_main_coin(&self, id: &str) -> Result<(), StorageError> {
+        validate_coin_id(id)?;
         let mut guard = self.state.write().await;
-        if guard.main_currency.as_deref() == Some(id) {
+        if guard.main_coin.as_deref() == Some(id) {
             return Ok(());
         }
         let mut next = guard.clone();
-        next.main_currency = Some(id.to_string());
+        next.main_coin = Some(id.to_string());
         persist_state(&self.path, &next).await?;
         *guard = next;
         Ok(())
@@ -630,21 +630,21 @@ impl Storage for JsonStorage {
     async fn get_or_create_account(
         &self,
         uid: &str,
-        currency: &str,
+        coin: &str,
     ) -> Result<Account, StorageError> {
         {
             let state = self.state.read().await;
-            state.ensure_currency(currency)?;
-            if let Some(account) = state.account(uid, currency) {
+            state.ensure_coin(coin)?;
+            if let Some(account) = state.account(uid, coin) {
                 return Ok(account.clone());
             }
         }
 
         let mut guard = self.state.write().await;
         let mut next = guard.clone();
-        next.ensure_account(uid, currency)?;
+        next.ensure_account(uid, coin)?;
         let account = next
-            .account(uid, currency)
+            .account(uid, coin)
             .cloned()
             .expect("account was just created");
         persist_state(&self.path, &next).await?;
@@ -652,36 +652,36 @@ impl Storage for JsonStorage {
         Ok(account)
     }
 
-    async fn get_balance(&self, uid: &str, currency: &str) -> Result<i64, StorageError> {
+    async fn get_balance(&self, uid: &str, coin: &str) -> Result<i64, StorageError> {
         let state = self.state.read().await;
-        state.ensure_currency(currency)?;
-        Ok(state.account(uid, currency).map(|a| a.balance).unwrap_or(0))
+        state.ensure_coin(coin)?;
+        Ok(state.account(uid, coin).map(|a| a.balance).unwrap_or(0))
     }
 
     async fn add_balance(
         &self,
         uid: &str,
-        currency: &str,
+        coin: &str,
         delta: i64,
     ) -> Result<i64, StorageError> {
         validate_non_negative_amount(delta)?;
         let mut guard = self.state.write().await;
         let mut next = guard.clone();
 
-        next.ensure_account(uid, currency)?;
-        let old_balance = next.account(uid, currency).map(|a| a.balance).unwrap_or(0);
+        next.ensure_account(uid, coin)?;
+        let old_balance = next.account(uid, coin).map(|a| a.balance).unwrap_or(0);
         let new_balance = checked_add(old_balance, delta)?;
         let old_supply = next
-            .find_currency(currency)
+            .find_coin(coin)
             .map(|c| c.total_supply)
-            .ok_or_else(|| StorageError::CurrencyNotFound(currency.to_string()))?;
+            .ok_or_else(|| StorageError::CoinNotFound(coin.to_string()))?;
         let new_supply = checked_add(old_supply, delta)?;
 
-        next.account_mut(uid, currency)
+        next.account_mut(uid, coin)
             .expect("account exists")
             .balance = new_balance;
-        next.find_currency_mut(currency)
-            .expect("currency exists")
+        next.find_coin_mut(coin)
+            .expect("coin exists")
             .total_supply = new_supply;
 
         persist_state(&self.path, &next).await?;
@@ -692,35 +692,35 @@ impl Storage for JsonStorage {
     async fn sub_balance(
         &self,
         uid: &str,
-        currency: &str,
+        coin: &str,
         delta: i64,
     ) -> Result<i64, StorageError> {
         validate_non_negative_amount(delta)?;
         let mut guard = self.state.write().await;
         let mut next = guard.clone();
 
-        next.ensure_account(uid, currency)?;
-        let old_balance = next.account(uid, currency).map(|a| a.balance).unwrap_or(0);
+        next.ensure_account(uid, coin)?;
+        let old_balance = next.account(uid, coin).map(|a| a.balance).unwrap_or(0);
         if old_balance < delta {
             return Err(StorageError::InsufficientBalance {
                 uid: uid.to_string(),
-                currency: currency.to_string(),
+                coin: coin.to_string(),
                 available: old_balance,
                 required: delta,
             });
         }
         let new_balance = checked_sub(old_balance, delta)?;
         let old_supply = next
-            .find_currency(currency)
+            .find_coin(coin)
             .map(|c| c.total_supply)
-            .ok_or_else(|| StorageError::CurrencyNotFound(currency.to_string()))?;
+            .ok_or_else(|| StorageError::CoinNotFound(coin.to_string()))?;
         let new_supply = checked_sub(old_supply, delta)?;
 
-        next.account_mut(uid, currency)
+        next.account_mut(uid, coin)
             .expect("account exists")
             .balance = new_balance;
-        next.find_currency_mut(currency)
-            .expect("currency exists")
+        next.find_coin_mut(coin)
+            .expect("coin exists")
             .total_supply = new_supply;
 
         persist_state(&self.path, &next).await?;
@@ -728,85 +728,85 @@ impl Storage for JsonStorage {
         Ok(new_balance)
     }
 
-    async fn transfer(
+    async fn pay(
         &self,
         from: &str,
         to: &str,
-        currency: &str,
+        coin: &str,
         amount: i64,
-    ) -> Result<TransferResult, StorageError> {
+    ) -> Result<PayResult, StorageError> {
         validate_positive_amount(amount)?;
-        validate_transfer_parties(from, to)?;
+        validate_pay_parties(from, to)?;
         let mut guard = self.state.write().await;
         let mut next = guard.clone();
 
-        next.ensure_account(from, currency)?;
-        next.ensure_account(to, currency)?;
+        next.ensure_account(from, coin)?;
+        next.ensure_account(to, coin)?;
 
-        let from_old = next.account(from, currency).map(|a| a.balance).unwrap_or(0);
+        let from_old = next.account(from, coin).map(|a| a.balance).unwrap_or(0);
         if from_old < amount {
             return Err(StorageError::InsufficientBalance {
                 uid: from.to_string(),
-                currency: currency.to_string(),
+                coin: coin.to_string(),
                 available: from_old,
                 required: amount,
             });
         }
-        let to_old = next.account(to, currency).map(|a| a.balance).unwrap_or(0);
+        let to_old = next.account(to, coin).map(|a| a.balance).unwrap_or(0);
         let from_new = checked_sub(from_old, amount)?;
         let to_new = checked_add(to_old, amount)?;
 
-        next.account_mut(from, currency).expect("account exists").balance = from_new;
-        next.account_mut(to, currency).expect("account exists").balance = to_new;
+        next.account_mut(from, coin).expect("account exists").balance = from_new;
+        next.account_mut(to, coin).expect("account exists").balance = to_new;
 
         persist_state(&self.path, &next).await?;
         *guard = next;
-        Ok(TransferResult {
+        Ok(PayResult {
             from_balance: from_new,
             to_balance: to_new,
         })
     }
 
-    async fn apply_transfer(
+    async fn apply_pay(
         &self,
         from: &str,
         to: &str,
-        currency: &str,
+        coin: &str,
         amount: i64,
         memo: Option<String>,
     ) -> Result<LedgerOutcome, StorageError> {
         validate_positive_amount(amount)?;
-        validate_transfer_parties(from, to)?;
+        validate_pay_parties(from, to)?;
         let mut guard = self.state.write().await;
         let mut next = guard.clone();
 
-        next.ensure_account(from, currency)?;
-        next.ensure_account(to, currency)?;
+        next.ensure_account(from, coin)?;
+        next.ensure_account(to, coin)?;
 
-        let from_old = next.account(from, currency).map(|a| a.balance).unwrap_or(0);
+        let from_old = next.account(from, coin).map(|a| a.balance).unwrap_or(0);
         if from_old < amount {
             return Err(StorageError::InsufficientBalance {
                 uid: from.to_string(),
-                currency: currency.to_string(),
+                coin: coin.to_string(),
                 available: from_old,
                 required: amount,
             });
         }
-        let to_old = next.account(to, currency).map(|a| a.balance).unwrap_or(0);
+        let to_old = next.account(to, coin).map(|a| a.balance).unwrap_or(0);
         let from_new = checked_sub(from_old, amount)?;
         let to_new = checked_add(to_old, amount)?;
 
-        next.account_mut(from, currency).expect("account exists").balance = from_new;
-        next.account_mut(to, currency).expect("account exists").balance = to_new;
+        next.account_mut(from, coin).expect("account exists").balance = from_new;
+        next.account_mut(to, coin).expect("account exists").balance = to_new;
 
         let created_at = now();
         let tx = Transaction {
             id: Uuid::new_v4().to_string(),
-            tx_type: TxType::Transfer,
+            tx_type: TxType::Pay,
             from: Some(from.to_string()),
             to: Some(to.to_string()),
             amount,
-            currency: currency.to_string(),
+            coin: coin.to_string(),
             memo,
             created_at,
         };
@@ -815,20 +815,20 @@ impl Storage for JsonStorage {
         let events = vec![
             Event::balance_changed(
                 from,
-                currency,
+                coin,
                 from_old,
                 from_new,
                 -amount,
-                "transfer",
+                "pay",
                 created_at,
             ),
             Event::balance_changed(
                 to,
-                currency,
+                coin,
                 to_old,
                 to_new,
                 amount,
-                "transfer",
+                "pay",
                 created_at,
             ),
         ];
@@ -846,10 +846,10 @@ impl Storage for JsonStorage {
         })
     }
 
-    async fn apply_mint(
+    async fn apply_add(
         &self,
         to: &str,
-        currency: &str,
+        coin: &str,
         amount: i64,
         memo: Option<String>,
     ) -> Result<LedgerOutcome, StorageError> {
@@ -857,28 +857,28 @@ impl Storage for JsonStorage {
         let mut guard = self.state.write().await;
         let mut next = guard.clone();
 
-        next.ensure_account(to, currency)?;
-        let old_balance = next.account(to, currency).map(|a| a.balance).unwrap_or(0);
+        next.ensure_account(to, coin)?;
+        let old_balance = next.account(to, coin).map(|a| a.balance).unwrap_or(0);
         let new_balance = checked_add(old_balance, amount)?;
         let old_supply = next
-            .find_currency(currency)
+            .find_coin(coin)
             .map(|c| c.total_supply)
-            .ok_or_else(|| StorageError::CurrencyNotFound(currency.to_string()))?;
+            .ok_or_else(|| StorageError::CoinNotFound(coin.to_string()))?;
         let new_supply = checked_add(old_supply, amount)?;
 
-        next.account_mut(to, currency).expect("account exists").balance = new_balance;
-        next.find_currency_mut(currency)
-            .expect("currency exists")
+        next.account_mut(to, coin).expect("account exists").balance = new_balance;
+        next.find_coin_mut(coin)
+            .expect("coin exists")
             .total_supply = new_supply;
 
         let created_at = now();
         let tx = Transaction {
             id: Uuid::new_v4().to_string(),
-            tx_type: TxType::Mint,
+            tx_type: TxType::Add,
             from: None,
             to: Some(to.to_string()),
             amount,
-            currency: currency.to_string(),
+            coin: coin.to_string(),
             memo,
             created_at,
         };
@@ -886,11 +886,11 @@ impl Storage for JsonStorage {
 
         let event = Event::balance_changed(
             to,
-            currency,
+            coin,
             old_balance,
             new_balance,
             amount,
-            "mint",
+            "add",
             created_at,
         );
         next.push_event(event.clone())?;
@@ -905,10 +905,10 @@ impl Storage for JsonStorage {
         })
     }
 
-    async fn apply_burn(
+    async fn apply_remove(
         &self,
         from: &str,
-        currency: &str,
+        coin: &str,
         amount: i64,
         memo: Option<String>,
     ) -> Result<LedgerOutcome, StorageError> {
@@ -916,36 +916,36 @@ impl Storage for JsonStorage {
         let mut guard = self.state.write().await;
         let mut next = guard.clone();
 
-        next.ensure_account(from, currency)?;
-        let old_balance = next.account(from, currency).map(|a| a.balance).unwrap_or(0);
+        next.ensure_account(from, coin)?;
+        let old_balance = next.account(from, coin).map(|a| a.balance).unwrap_or(0);
         if old_balance < amount {
             return Err(StorageError::InsufficientBalance {
                 uid: from.to_string(),
-                currency: currency.to_string(),
+                coin: coin.to_string(),
                 available: old_balance,
                 required: amount,
             });
         }
         let new_balance = checked_sub(old_balance, amount)?;
         let old_supply = next
-            .find_currency(currency)
+            .find_coin(coin)
             .map(|c| c.total_supply)
-            .ok_or_else(|| StorageError::CurrencyNotFound(currency.to_string()))?;
+            .ok_or_else(|| StorageError::CoinNotFound(coin.to_string()))?;
         let new_supply = checked_sub(old_supply, amount)?;
 
-        next.account_mut(from, currency).expect("account exists").balance = new_balance;
-        next.find_currency_mut(currency)
-            .expect("currency exists")
+        next.account_mut(from, coin).expect("account exists").balance = new_balance;
+        next.find_coin_mut(coin)
+            .expect("coin exists")
             .total_supply = new_supply;
 
         let created_at = now();
         let tx = Transaction {
             id: Uuid::new_v4().to_string(),
-            tx_type: TxType::Burn,
+            tx_type: TxType::Remove,
             from: Some(from.to_string()),
             to: None,
             amount,
-            currency: currency.to_string(),
+            coin: coin.to_string(),
             memo,
             created_at,
         };
@@ -953,11 +953,11 @@ impl Storage for JsonStorage {
 
         let event = Event::balance_changed(
             from,
-            currency,
+            coin,
             old_balance,
             new_balance,
             -amount,
-            "burn",
+            "remove",
             created_at,
         );
         next.push_event(event.clone())?;
@@ -990,12 +990,12 @@ impl Storage for JsonStorage {
     async fn list_transactions(
         &self,
         uid: &str,
-        currency: &str,
+        coin: &str,
         limit: i64,
         cursor: Option<&str>,
     ) -> Result<Vec<Transaction>, StorageError> {
         let state = self.state.read().await;
-        state.ensure_currency(currency)?;
+        state.ensure_coin(coin)?;
 
         let end = match cursor {
             Some(cursor) if !cursor.is_empty() => {
@@ -1004,7 +1004,7 @@ impl Storage for JsonStorage {
                     .iter()
                     .position(|tx| tx.id == cursor)
                     .ok_or_else(|| StorageError::InvalidCursor(cursor.to_string()))?;
-                if !transaction_touches(&state.transactions[position], uid, currency) {
+                if !transaction_touches(&state.transactions[position], uid, coin) {
                     return Err(StorageError::InvalidCursor(cursor.to_string()));
                 }
                 position
@@ -1016,7 +1016,7 @@ impl Storage for JsonStorage {
         Ok(state.transactions[..end]
             .iter()
             .rev()
-            .filter(|tx| transaction_touches(tx, uid, currency))
+            .filter(|tx| transaction_touches(tx, uid, coin))
             .take(limit)
             .cloned()
             .collect())
@@ -1355,7 +1355,7 @@ impl Storage for JsonStorage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::CurrencyUpdate;
+    use crate::models::CoinUpdate;
     use std::collections::HashMap;
     use std::path::PathBuf;
 
@@ -1364,8 +1364,8 @@ mod tests {
             .join(format!("economy-json-test-{tag}-{}.json", Uuid::new_v4()))
     }
 
-    fn star() -> Currency {
-        Currency {
+    fn star() -> Coin {
+        Coin {
             id: "star".to_string(),
             display_names: HashMap::from([("zh_CN".to_string(), "星星币".to_string())]),
             description: HashMap::new(),
@@ -1380,39 +1380,39 @@ mod tests {
     async fn ledger_operations_are_consistent() {
         let path = temp_path("ledger");
         let storage = JsonStorage::new(&path).await.unwrap();
-        storage.create_currency(star()).await.unwrap();
+        storage.create_coin(star()).await.unwrap();
         assert_eq!(
-            storage.get_main_currency().await.unwrap(),
+            storage.get_main_coin().await.unwrap(),
             Some("star".to_string())
         );
 
-        let minted = storage.apply_mint("alice", "star", 1000, None).await.unwrap();
-        assert_eq!(minted.to_balance, Some(1000));
+        let added = storage.apply_add("alice", "star", 1000, None).await.unwrap();
+        assert_eq!(added.to_balance, Some(1000));
         let moved = storage
-            .apply_transfer("alice", "bob", "star", 300, Some("gift".into()))
+            .apply_pay("alice", "bob", "star", 300, Some("gift".into()))
             .await
             .unwrap();
         assert_eq!(moved.from_balance, Some(700));
         assert_eq!(moved.to_balance, Some(300));
         assert_eq!(moved.events.len(), 2);
 
-        let burned = storage.apply_burn("bob", "star", 50, None).await.unwrap();
-        assert_eq!(burned.from_balance, Some(250));
+        let removed = storage.apply_remove("bob", "star", 50, None).await.unwrap();
+        assert_eq!(removed.from_balance, Some(250));
 
         let moved_again = storage
-            .apply_transfer("alice", "bob", "star", 25, None)
+            .apply_pay("alice", "bob", "star", 25, None)
             .await
             .unwrap();
         assert_eq!(moved_again.from_balance, Some(675));
         assert_eq!(moved_again.to_balance, Some(275));
 
-        let currency = storage.get_currency("star").await.unwrap();
-        assert_eq!(currency.total_supply, 950);
+        let coin = storage.get_coin("star").await.unwrap();
+        assert_eq!(coin.total_supply, 950);
         assert_eq!(storage.get_balance("alice", "star").await.unwrap(), 675);
         assert_eq!(storage.get_balance("bob", "star").await.unwrap(), 275);
 
         assert!(matches!(
-            storage.apply_transfer("bob", "alice", "star", 276, None).await,
+            storage.apply_pay("bob", "alice", "star", 276, None).await,
             Err(StorageError::InsufficientBalance { .. })
         ));
         assert_eq!(storage.get_balance("bob", "star").await.unwrap(), 275);
@@ -1422,9 +1422,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(bob_txs.len(), 3);
-        assert_eq!(bob_txs[0].tx_type, TxType::Transfer);
-        assert_eq!(bob_txs[1].tx_type, TxType::Burn);
-        assert_eq!(bob_txs[2].tx_type, TxType::Transfer);
+        assert_eq!(bob_txs[0].tx_type, TxType::Pay);
+        assert_eq!(bob_txs[1].tx_type, TxType::Remove);
+        assert_eq!(bob_txs[2].tx_type, TxType::Pay);
 
         let page1 = storage
             .list_transactions("bob", "star", 2, None)
@@ -1436,28 +1436,28 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(page2.len(), 1);
-        assert_eq!(page2[0].tx_type, TxType::Transfer);
+        assert_eq!(page2[0].tx_type, TxType::Pay);
 
         // Reload from disk and verify persistence.
         let reloaded = JsonStorage::new(&path).await.unwrap();
         assert_eq!(reloaded.get_balance("alice", "star").await.unwrap(), 675);
-        assert_eq!(reloaded.get_main_currency().await.unwrap(), Some("star".into()));
+        assert_eq!(reloaded.get_main_coin().await.unwrap(), Some("star".into()));
         assert_eq!(reloaded.get_events("alice", 0).await.unwrap().len(), 3);
 
         let _ = tokio::fs::remove_file(&path).await;
     }
 
     #[tokio::test]
-    async fn currency_rename_cascades() {
+    async fn coin_rename_cascades() {
         let path = temp_path("rename");
         let storage = JsonStorage::new(&path).await.unwrap();
-        storage.create_currency(star()).await.unwrap();
-        storage.apply_mint("alice", "star", 10, None).await.unwrap();
+        storage.create_coin(star()).await.unwrap();
+        storage.apply_add("alice", "star", 10, None).await.unwrap();
 
         let updated = storage
-            .update_currency(
+            .update_coin(
                 "star",
-                CurrencyUpdate {
+                CoinUpdate {
                     new_id: Some("gem".to_string()),
                     display_names: Some(HashMap::from([(
                         "en_US".to_string(),
@@ -1471,15 +1471,15 @@ mod tests {
         assert_eq!(updated.id, "gem");
         assert_eq!(updated.display_names.get("zh_CN").map(String::as_str), Some("星星币"));
         assert_eq!(updated.display_names.get("en_US").map(String::as_str), Some("Gem"));
-        assert_eq!(storage.get_main_currency().await.unwrap(), Some("gem".into()));
+        assert_eq!(storage.get_main_coin().await.unwrap(), Some("gem".into()));
         assert_eq!(storage.get_balance("alice", "gem").await.unwrap(), 10);
         assert!(matches!(
-            storage.get_currency("star").await,
-            Err(StorageError::CurrencyNotFound(_))
+            storage.get_coin("star").await,
+            Err(StorageError::CoinNotFound(_))
         ));
         let txs = storage.list_transactions("alice", "gem", 10, None).await.unwrap();
         assert_eq!(txs.len(), 1);
-        assert_eq!(txs[0].currency, "gem");
+        assert_eq!(txs[0].coin, "gem");
 
         let reloaded = JsonStorage::new(&path).await.unwrap();
         assert_eq!(reloaded.get_balance("alice", "gem").await.unwrap(), 10);

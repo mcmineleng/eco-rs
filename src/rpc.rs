@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use crate::models::{
-    now, Currency, CurrencyUpdate, Event, WalletJoinRequest, WalletMembership,
+    now, Coin, CoinUpdate, Event, WalletJoinRequest, WalletMembership,
 };
 use crate::bind_storage::generate_join_code;
 use crate::server::{AppState, Broadcast};
@@ -14,7 +14,7 @@ use crate::storage::StorageError;
 // Protocol version + application error codes.
 // 错误码统一定义在 `crate::error_code`（`a.b.c` 字符串），此处再导出以兼容既有引用。
 pub use crate::error_code::{
-    AUTH_FAILED, CURRENCY_NOT_FOUND, INSUFFICIENT_BALANCE, INVALID_PARAMS, INVALID_REQUEST,
+    AUTH_FAILED, COIN_NOT_FOUND, INSUFFICIENT_BALANCE, INVALID_PARAMS, INVALID_REQUEST,
     JOIN_CODE_NOT_FOUND, METHOD_NOT_FOUND, PARSE_ERROR, STORAGE_ERROR, WALLET_EXISTS,
     WALLET_LAST_HOLDER, WALLET_NOT_FOUND, WALLET_NOT_A_HOLDER,
 };
@@ -36,7 +36,7 @@ pub(crate) const KNOWN_EVENTS: [&str; 4] = [
 
 const DEFAULT_TX_LIMIT: i64 = 20;
 const MAX_TX_LIMIT: i64 = 200;
-const MAX_CURRENCY_ID_LEN: usize = 200;
+const MAX_COIN_ID_LEN: usize = 200;
 const MAX_SYMBOL_LEN: usize = 200;
 const MAX_DISPLAY_NAME_LEN: usize = 200;
 const MAX_DISPLAY_NAME_KEY_LEN: usize = 64;
@@ -70,27 +70,27 @@ impl RpcError {
 impl From<StorageError> for RpcError {
     fn from(err: StorageError) -> Self {
         match err {
-            StorageError::CurrencyNotFound(id) => {
-                RpcError::new(CURRENCY_NOT_FOUND, format!("currency not found: {id}"))
+            StorageError::CoinNotFound(id) => {
+                RpcError::new(COIN_NOT_FOUND, format!("coin not found: {id}"))
             }
-            StorageError::AccountNotFound { uid, currency } => RpcError::new(
+            StorageError::AccountNotFound { uid, coin } => RpcError::new(
                 ACCOUNT_NOT_FOUND,
-                format!("account not found: {uid}/{currency}"),
+                format!("account not found: {uid}/{coin}"),
             ),
             StorageError::InsufficientBalance {
                 uid,
-                currency,
+                coin,
                 available,
                 required,
             } => RpcError::new(
                 INSUFFICIENT_BALANCE,
                 format!(
-                    "insufficient balance for {uid} in {currency}: have {available}, need {required}"
+                    "insufficient balance for {uid} in {coin}: have {available}, need {required}"
                 ),
             )
             .with_data(json!({
                 "uid": uid,
-                "currency": currency,
+                "coin": coin,
                 "available": available,
                 "required": required,
             })),
@@ -107,8 +107,8 @@ impl From<StorageError> for RpcError {
             StorageError::LastWalletHolder(wid) => {
                 RpcError::new(WALLET_LAST_HOLDER, format!("cannot remove the last holder of {wid}"))
             }
-            StorageError::CurrencyExists(id) => {
-                RpcError::new(STORAGE_ERROR, format!("currency already exists: {id}"))
+            StorageError::CoinExists(id) => {
+                RpcError::new(STORAGE_ERROR, format!("coin already exists: {id}"))
             }
             StorageError::InvalidAmount(msg)
             | StorageError::InvalidCursor(msg)
@@ -284,11 +284,11 @@ fn require_non_empty(field: &str, value: &str) -> Result<(), RpcError> {
     }
 }
 
-fn validate_currency_id(field: &str, value: &str) -> Result<(), RpcError> {
+fn validate_coin_id(field: &str, value: &str) -> Result<(), RpcError> {
     require_non_empty(field, value)?;
-    if value.chars().count() > MAX_CURRENCY_ID_LEN {
+    if value.chars().count() > MAX_COIN_ID_LEN {
         return Err(invalid_params(format!(
-            "{field} must be at most {MAX_CURRENCY_ID_LEN} characters"
+            "{field} must be at most {MAX_COIN_ID_LEN} characters"
         )));
     }
     if value.chars().any(|ch| ch.is_control()) {
@@ -403,22 +403,22 @@ fn validate_description(map: &HashMap<String, String>) -> Result<(), RpcError> {
     Ok(())
 }
 
-async fn resolve_currency(
+async fn resolve_coin(
     state: &AppState,
     requested: Option<String>,
 ) -> Result<String, RpcError> {
     match requested {
-        Some(currency) => {
-            if currency.trim().is_empty() {
-                return Err(invalid_params("currency must not be empty"));
+        Some(coin) => {
+            if coin.trim().is_empty() {
+                return Err(invalid_params("coin must not be empty"));
             }
-            Ok(currency)
+            Ok(coin)
         }
-        None => match state.storage.get_main_currency().await? {
-            Some(currency) if !currency.trim().is_empty() => Ok(currency),
+        None => match state.storage.get_main_coin().await? {
+            Some(coin) if !coin.trim().is_empty() => Ok(coin),
             _ => Err(RpcError::new(
-                CURRENCY_NOT_FOUND,
-                "no main currency configured",
+                COIN_NOT_FOUND,
+                "no main coin configured",
             )),
         },
     }
@@ -444,7 +444,7 @@ fn to_value<T: serde::Serialize>(value: &T) -> Result<Value, RpcError> {
 }
 
 #[derive(Debug, Deserialize)]
-struct CurrencyCreateParams {
+struct CoinCreateParams {
     id: String,
     #[serde(default)]
     display_names: HashMap<String, String>,
@@ -457,7 +457,7 @@ struct CurrencyCreateParams {
 }
 
 #[derive(Debug, Deserialize)]
-struct CurrencyUpdateParams {
+struct CoinUpdateParams {
     id: String,
     #[serde(default)]
     new_id: Option<String>,
@@ -472,7 +472,7 @@ struct CurrencyUpdateParams {
 }
 
 #[derive(Debug, Deserialize)]
-struct CurrencyIdParams {
+struct CoinIdParams {
     id: String,
 }
 
@@ -480,32 +480,32 @@ struct CurrencyIdParams {
 struct EmptyParams {}
 
 #[derive(Debug, Deserialize)]
-struct TransferParams {
+struct PayParams {
     from: String,
     to: String,
     amount: i64,
     #[serde(default)]
-    currency: Option<String>,
+    coin: Option<String>,
     #[serde(default)]
     memo: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-struct MintParams {
+struct AddParams {
     to: String,
     amount: i64,
     #[serde(default)]
-    currency: Option<String>,
+    coin: Option<String>,
     #[serde(default)]
     memo: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-struct BurnParams {
+struct RemoveParams {
     from: String,
     amount: i64,
     #[serde(default)]
-    currency: Option<String>,
+    coin: Option<String>,
     #[serde(default)]
     memo: Option<String>,
 }
@@ -514,7 +514,7 @@ struct BurnParams {
 struct TransactionListParams {
     uid: String,
     #[serde(default)]
-    currency: Option<String>,
+    coin: Option<String>,
     #[serde(default)]
     limit: Option<i64>,
     #[serde(default)]
@@ -750,14 +750,14 @@ async fn dispatch(
                 }],
             ))
         }
-        "currency.create" => {
-            let p: CurrencyCreateParams = parse_params(params)?;
-            validate_currency_id("id", &p.id)?;
+        "coin.create" => {
+            let p: CoinCreateParams = parse_params(params)?;
+            validate_coin_id("id", &p.id)?;
             validate_decimals(p.decimals)?;
             validate_symbol(&p.symbol)?;
             validate_display_names(&p.display_names)?;
             validate_description(&p.description)?;
-            let currency = Currency {
+            let coin = Coin {
                 id: p.id,
                 display_names: p.display_names,
                 description: p.description,
@@ -766,14 +766,14 @@ async fn dispatch(
                 created_at: now(),
                 total_supply: 0,
             };
-            let created = state.storage.create_currency(currency).await?;
+            let created = state.storage.create_coin(coin).await?;
             Ok((to_value(&created)?, Vec::new()))
         }
-        "currency.update" => {
-            let p: CurrencyUpdateParams = parse_params(params)?;
-            validate_currency_id("id", &p.id)?;
+        "coin.update" => {
+            let p: CoinUpdateParams = parse_params(params)?;
+            validate_coin_id("id", &p.id)?;
             if let Some(new_id) = p.new_id.as_deref() {
-                validate_currency_id("new_id", new_id)?;
+                validate_coin_id("new_id", new_id)?;
             }
             if let Some(decimals) = p.decimals {
                 validate_decimals(decimals)?;
@@ -787,61 +787,61 @@ async fn dispatch(
             if let Some(description) = p.description.as_ref() {
                 validate_description(description)?;
             }
-            let update = CurrencyUpdate {
+            let update = CoinUpdate {
                 new_id: p.new_id,
                 display_names: p.display_names,
                 description: p.description,
                 symbol: p.symbol,
                 decimals: p.decimals,
             };
-            let updated = state.storage.update_currency(&p.id, update).await?;
+            let updated = state.storage.update_coin(&p.id, update).await?;
             Ok((to_value(&updated)?, Vec::new()))
         }
-        "currency.get" => {
-            let p: CurrencyIdParams = parse_params(params)?;
-            validate_currency_id("id", &p.id)?;
-            let currency = state.storage.get_currency(&p.id).await?;
-            Ok((to_value(&currency)?, Vec::new()))
+        "coin.get" => {
+            let p: CoinIdParams = parse_params(params)?;
+            validate_coin_id("id", &p.id)?;
+            let coin = state.storage.get_coin(&p.id).await?;
+            Ok((to_value(&coin)?, Vec::new()))
         }
-        "currency.list" => {
+        "coin.list" => {
             let _: EmptyParams = parse_params(params)?;
-            let currencies = state.storage.list_currencies().await?;
-            let main_currency = state.storage.get_main_currency().await?;
+            let coins = state.storage.list_coins().await?;
+            let main_coin = state.storage.get_main_coin().await?;
             Ok((
                 json!({
-                    "currencies": to_value(&currencies)?,
-                    "main_currency": main_currency,
+                    "coins": to_value(&coins)?,
+                    "main_coin": main_coin,
                 }),
                 Vec::new(),
             ))
         }
-        "currency.set_main" => {
-            let p: CurrencyIdParams = parse_params(params)?;
-            validate_currency_id("id", &p.id)?;
+        "coin.set_main" => {
+            let p: CoinIdParams = parse_params(params)?;
+            validate_coin_id("id", &p.id)?;
             // The storage layer accepts any id so config can seed a main
-            // currency before it is created; the RPC requires it to exist.
-            state.storage.get_currency(&p.id).await?;
-            state.storage.set_main_currency(&p.id).await?;
-            Ok((json!({"ok": true, "main_currency": p.id}), Vec::new()))
+            // coin before it is created; the RPC requires it to exist.
+            state.storage.get_coin(&p.id).await?;
+            state.storage.set_main_coin(&p.id).await?;
+            Ok((json!({"ok": true, "main_coin": p.id}), Vec::new()))
         }
-        "currency.delete" => {
-            let p: CurrencyIdParams = parse_params(params)?;
-            validate_currency_id("id", &p.id)?;
-            state.storage.delete_currency(&p.id).await?;
+        "coin.delete" => {
+            let p: CoinIdParams = parse_params(params)?;
+            validate_coin_id("id", &p.id)?;
+            state.storage.delete_coin(&p.id).await?;
             Ok((json!({"ok": true}), Vec::new()))
         }
-        "transfer" => {
-            let p: TransferParams = parse_params(params)?;
+        "pay" => {
+            let p: PayParams = parse_params(params)?;
             require_wallet(&p.from)?;
             require_wallet(&p.to)?;
             if p.from == p.to {
                 return Err(invalid_params("from and to must be different accounts"));
             }
             validate_amount(p.amount)?;
-            let currency = resolve_currency(state, p.currency).await?;
+            let coin = resolve_coin(state, p.coin).await?;
             let outcome = state
                 .storage
-                .apply_transfer(require_wallet(&p.from)?, require_wallet(&p.to)?, &currency, p.amount, p.memo)
+                .apply_pay(require_wallet(&p.from)?, require_wallet(&p.to)?, &coin, p.amount, p.memo)
                 .await?;
             let result = json!({
                 "tx_id": outcome.tx.id,
@@ -851,39 +851,39 @@ async fn dispatch(
             });
             Ok((result, events_to_broadcasts(outcome.events)))
         }
-        "mint" => {
-            let p: MintParams = parse_params(params)?;
+        "add" => {
+            let p: AddParams = parse_params(params)?;
             require_wallet(&p.to)?;
             validate_amount(p.amount)?;
-            let currency = resolve_currency(state, p.currency).await?;
+            let coin = resolve_coin(state, p.coin).await?;
             let outcome = state
                 .storage
-                .apply_mint(require_wallet(&p.to)?, &currency, p.amount, p.memo)
+                .apply_add(require_wallet(&p.to)?, &coin, p.amount, p.memo)
                 .await?;
             let new_balance = outcome.to_balance.unwrap_or(0);
             let result = json!({
                 "tx_id": outcome.tx.id,
                 "success": true,
-                "currency": currency,
+                "coin": coin,
                 "to_balance": new_balance,
                 "balance": new_balance,
             });
             Ok((result, events_to_broadcasts(outcome.events)))
         }
-        "burn" => {
-            let p: BurnParams = parse_params(params)?;
+        "remove" => {
+            let p: RemoveParams = parse_params(params)?;
             require_wallet(&p.from)?;
             validate_amount(p.amount)?;
-            let currency = resolve_currency(state, p.currency).await?;
+            let coin = resolve_coin(state, p.coin).await?;
             let outcome = state
                 .storage
-                .apply_burn(require_wallet(&p.from)?, &currency, p.amount, p.memo)
+                .apply_remove(require_wallet(&p.from)?, &coin, p.amount, p.memo)
                 .await?;
             let new_balance = outcome.from_balance.unwrap_or(0);
             let result = json!({
                 "tx_id": outcome.tx.id,
                 "success": true,
-                "currency": currency,
+                "coin": coin,
                 "from_balance": new_balance,
                 "balance": new_balance,
             });
@@ -892,7 +892,7 @@ async fn dispatch(
         "transaction.list" => {
             let p: TransactionListParams = parse_params(params)?;
             require_wallet(&p.uid)?;
-            let currency = resolve_currency(state, p.currency).await?;
+            let coin = resolve_coin(state, p.coin).await?;
             let limit = p.limit.unwrap_or(DEFAULT_TX_LIMIT);
             if limit <= 0 {
                 return Err(invalid_params("limit must be a positive integer"));
@@ -903,7 +903,7 @@ async fn dispatch(
             // Fetch one extra row to determine whether another page exists.
             let mut transactions = state
                 .storage
-                .list_transactions(require_wallet(&p.uid)?, &currency, limit + 1, cursor.as_deref())
+                .list_transactions(require_wallet(&p.uid)?, &coin, limit + 1, cursor.as_deref())
                 .await?;
             let has_more = transactions.len() as i64 > limit;
             if has_more {

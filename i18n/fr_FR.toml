@@ -20,7 +20,7 @@
 "ctl.need_json" = "raw nécessite un argument JSON"
 "ctl.raw_parse" = "échec de l'analyse JSON de raw : ${var:err}"
 "ctl.raw_missing_action" = "action manquante dans raw"
-"ctl.currency_need_sub" = "currency nécessite une sous-commande"
+"ctl.coin_need_sub" = "coin nécessite une sous-commande"
 "ctl.bind_need_sub" = "bind nécessite une sous-commande"
 "ctl.unknown_update_opt" = "option de update inconnue : ${var:opt}"
 "ctl.amount_must_be_int" = "amount doit être un entier : ${var:val}"

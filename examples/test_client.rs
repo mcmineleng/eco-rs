@@ -14,10 +14,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ws_url = "ws://127.0.0.1:8080";
     let (mut ws_stream, _) = connect_async(ws_url).await?;
     
-    // Send a currency.list request
+    // Send a coin.list request
     let list_request = r#"{
         "api_version": "1.0",
-        "action": "currency.list",
+        "action": "coin.list",
         "data": {},
         "id": "test-1"
     }"#;

@@ -210,16 +210,16 @@ fn print_help() {
         tr("help.opt.streams"),
         String::new(),
         tr("help.subcommands"),
-        tr("help.sc.currency_list"),
-        tr("help.sc.currency_get"),
-        tr("help.sc.currency_create"),
-        tr("help.sc.currency_setmain"),
-        tr("help.sc.currency_update"),
-        tr("help.sc.currency_delete"),
+        tr("help.sc.coin_list"),
+        tr("help.sc.coin_get"),
+        tr("help.sc.coin_create"),
+        tr("help.sc.coin_setmain"),
+        tr("help.sc.coin_update"),
+        tr("help.sc.coin_delete"),
         tr("help.sc.balance"),
-        tr("help.sc.mint"),
-        tr("help.sc.burn"),
-        tr("help.sc.transfer"),
+        tr("help.sc.add"),
+        tr("help.sc.remove"),
+        tr("help.sc.pay"),
         tr("help.sc.tx"),
         tr("help.sc.subscribe"),
         tr("help.sc.unsubscribe"),
@@ -338,10 +338,10 @@ async fn run_server(
     let storage_path = default_storage.effective_path();
     info!(storage = %default_storage.kind, path = %storage_path, "creating storage backend");
     let storage = storage::create_storage(&default_storage.kind, storage_path).await?;
-    if let Some(main_currency) = cfg.main_currency.as_deref() {
-        if !main_currency.trim().is_empty() {
-            storage.set_main_currency(main_currency).await?;
-            info!(main_currency, "main currency seeded from configuration");
+    if let Some(main_coin) = cfg.main_coin.as_deref() {
+        if !main_coin.trim().is_empty() {
+            storage.set_main_coin(main_coin).await?;
+            info!(main_coin, "main coin seeded from configuration");
         }
     }
 
@@ -502,18 +502,18 @@ fn build_request(args: &[String]) -> Result<(String, serde_json::Value), String>
             let data = v.get("data").or_else(|| v.get("params")).cloned().unwrap_or(json!({}));
             Ok((method, data))
         }
-        "currency" => {
-            let (sub, r) = rest.split_first().ok_or_else(|| t("ctl.currency_need_sub"))?;
+        "coin" => {
+            let (sub, r) = rest.split_first().ok_or_else(|| t("ctl.coin_need_sub"))?;
             match sub.as_str() {
-                "list" => Ok(("currency.list".into(), json!({}))),
-                "get" => Ok(("currency.get".into(), json!({"id": need(r, 0, "id")?}))),
+                "list" => Ok(("coin.list".into(), json!({}))),
+                "get" => Ok(("coin.get".into(), json!({"id": need(r, 0, "id")?}))),
                 "create" => {
                     let id = need(r, 0, "id")?;
                     let symbol = opt(r, 1);
                     let decimals = opt(r, 2).and_then(|x| x.parse::<u8>().ok());
-                    Ok(("currency.create".into(), json!({"id": id, "symbol": symbol.unwrap_or_default(), "decimals": decimals.unwrap_or(0)})))
+                    Ok(("coin.create".into(), json!({"id": id, "symbol": symbol.unwrap_or_default(), "decimals": decimals.unwrap_or(0)})))
                 }
-                "set-main" => Ok(("currency.set_main".into(), json!({"id": need(r, 0, "id")?}))),
+                "set-main" => Ok(("coin.set_main".into(), json!({"id": need(r, 0, "id")?}))),
                 "update" => {
                     let id = need(r, 0, "id")?;
                     let mut m = serde_json::Map::new();
@@ -527,10 +527,10 @@ fn build_request(args: &[String]) -> Result<(String, serde_json::Value), String>
                         }
                         i += 1;
                     }
-                    Ok(("currency.update".into(), serde_json::Value::Object(m)))
+                    Ok(("coin.update".into(), serde_json::Value::Object(m)))
                 }
-                "delete" => Ok(("currency.delete".into(), json!({"id": need(r, 0, "id")?}))),
-                other => Err(format!("未知 currency 子命令 {other}")),
+                "delete" => Ok(("coin.delete".into(), json!({"id": need(r, 0, "id")?}))),
+                other => Err(format!("未知 coin 子命令 {other}")),
             }
         }
         "wallet" => {
@@ -661,11 +661,11 @@ fn build_request(args: &[String]) -> Result<(String, serde_json::Value), String>
                 other => Err(format!("未知 wallet 子命令 {other}")),
             }
         }
-        "balance" => Ok(("wallet.balance".into(), json!({"wallet_id": need(rest, 0, "wallet_id")?, "currency": opt(rest, 1)}))),
-        "mint" => Ok(("mint".into(), json!({"wallet_id": need(rest, 0, "wid")?, "amount": parse_amount(need(rest, 1, "amount")?)?, "currency": opt(rest, 2)}))),
-        "burn" => Ok(("burn".into(), json!({"wallet_id": need(rest, 0, "wid")?, "amount": parse_amount(need(rest, 1, "amount")?)?, "currency": opt(rest, 2)}))),
-        "transfer" => Ok(("transfer".into(), json!({"wallet_id": need(rest, 0, "wid")?, "to": need(rest, 1, "to")?, "amount": parse_amount(need(rest, 2, "amount")?)?, "currency": opt(rest, 3)}))),
-        "tx" => Ok(("transaction.list".into(), json!({"wallet_id": need(rest, 0, "wallet_id")?, "currency": opt(rest, 1), "limit": opt(rest, 2).and_then(|x| x.parse::<i64>().ok())}))),
+        "balance" => Ok(("wallet.balance".into(), json!({"wallet_id": need(rest, 0, "wallet_id")?, "coin": opt(rest, 1)}))),
+        "add" => Ok(("add".into(), json!({"wallet_id": need(rest, 0, "wid")?, "amount": parse_amount(need(rest, 1, "amount")?)?, "coin": opt(rest, 2)}))),
+        "remove" => Ok(("remove".into(), json!({"wallet_id": need(rest, 0, "wid")?, "amount": parse_amount(need(rest, 1, "amount")?)?, "coin": opt(rest, 2)}))),
+        "pay" => Ok(("pay".into(), json!({"wallet_id": need(rest, 0, "wid")?, "to": need(rest, 1, "to")?, "amount": parse_amount(need(rest, 2, "amount")?)?, "coin": opt(rest, 3)}))),
+        "tx" => Ok(("transaction.list".into(), json!({"wallet_id": need(rest, 0, "wallet_id")?, "coin": opt(rest, 1), "limit": opt(rest, 2).and_then(|x| x.parse::<i64>().ok())}))),
         "subscribe" => Ok(("wallet.subscribe".into(), json!({"wallet_id": need(rest, 0, "wallet_id")?, "event_types": rest.get(1..).map(|v| v.to_vec())}))),
         "unsubscribe" => Ok(("wallet.unsubscribe".into(), json!({"wallet_id": need(rest, 0, "wallet_id")?}))),
         "bind" => {

@@ -14,7 +14,7 @@ pub fn now_ts() -> i64 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct Currency {
+pub struct Coin {
     pub id: String,
     #[serde(default)]
     pub display_names: HashMap<String, String>,
@@ -32,9 +32,9 @@ pub struct Currency {
     pub total_supply: i64,
 }
 
-/// Fields that can be changed by `currency.update`.
+/// Fields that can be changed by `coin.update`.
 #[derive(Debug, Clone, Default)]
-pub struct CurrencyUpdate {
+pub struct CoinUpdate {
     pub new_id: Option<String>,
     /// Entries in this map are merged into the existing `display_names`.
     pub display_names: Option<HashMap<String, String>>,
@@ -44,7 +44,7 @@ pub struct CurrencyUpdate {
     pub decimals: Option<u8>,
 }
 
-impl CurrencyUpdate {
+impl CoinUpdate {
     pub fn is_empty(&self) -> bool {
         self.new_id.is_none()
             && self.display_names.is_none()
@@ -57,7 +57,7 @@ impl CurrencyUpdate {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Account {
     pub uid: String,
-    pub currency: String,
+    pub coin: String,
     pub balance: i64,
     #[serde(default)]
     pub frozen: i64,
@@ -67,25 +67,25 @@ pub struct Account {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum TxType {
-    Transfer,
-    Mint,
-    Burn,
+    Pay,
+    Add,
+    Remove,
 }
 
 impl TxType {
     pub fn as_str(self) -> &'static str {
         match self {
-            TxType::Transfer => "transfer",
-            TxType::Mint => "mint",
-            TxType::Burn => "burn",
+            TxType::Pay => "pay",
+            TxType::Add => "add",
+            TxType::Remove => "remove",
         }
     }
 
     pub fn parse(value: &str) -> Option<Self> {
         match value {
-            "transfer" => Some(TxType::Transfer),
-            "mint" => Some(TxType::Mint),
-            "burn" => Some(TxType::Burn),
+            "pay" => Some(TxType::Pay),
+            "add" => Some(TxType::Add),
+            "remove" => Some(TxType::Remove),
             _ => None,
         }
     }
@@ -98,19 +98,19 @@ pub struct Transaction {
     pub from: Option<String>,
     pub to: Option<String>,
     pub amount: i64,
-    pub currency: String,
+    pub coin: String,
     pub memo: Option<String>,
     pub created_at: i64,
 }
 
-/// Result of the low-level balance-only transfer operation.
+/// Result of the low-level balance-only pay operation.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct TransferResult {
+pub struct PayResult {
     pub from_balance: i64,
     pub to_balance: i64,
 }
 
-/// Result of one atomic ledger operation (transfer / mint / burn).
+/// Result of one atomic ledger operation (pay / add / remove).
 #[derive(Debug, Clone)]
 pub struct LedgerOutcome {
     pub tx: Transaction,
@@ -132,7 +132,7 @@ pub struct Event {
 impl Event {
     pub fn balance_changed(
         uid: &str,
-        currency: &str,
+        coin: &str,
         old_balance: i64,
         new_balance: i64,
         delta: i64,
@@ -141,7 +141,7 @@ impl Event {
     ) -> Self {
         let data = BalanceChangedData {
             uid: uid.to_string(),
-            currency: currency.to_string(),
+            coin: coin.to_string(),
             old_balance,
             new_balance,
             delta,
@@ -163,7 +163,7 @@ impl Event {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BalanceChangedData {
     pub uid: String,
-    pub currency: String,
+    pub coin: String,
     pub old_balance: i64,
     pub new_balance: i64,
     pub delta: i64,

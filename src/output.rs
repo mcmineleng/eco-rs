@@ -104,10 +104,10 @@ impl Renderer {
     fn render_result(&self, result: &Value) -> String {
         match result {
             Value::Object(map) => {
-                // currency list: { currencies:[...], main_currency }
-                if let Some(arr) = map.get("currencies").and_then(Value::as_array) {
+                // coin list: { coins:[...], main_coin }
+                if let Some(arr) = map.get("coins").and_then(Value::as_array) {
                     let mut out = String::new();
-                    out.push_str(&self.render_currency_table(arr, map.get("main_currency").and_then(Value::as_str)));
+                    out.push_str(&self.render_coin_table(arr, map.get("main_coin").and_then(Value::as_str)));
                     return out;
                 }
                 // wallet list: { wallets:[...], default_wallet_id }
@@ -138,10 +138,10 @@ impl Renderer {
         }
     }
 
-    fn render_currency_table(&self, arr: &[Value], main: Option<&str>) -> String {
+    fn render_coin_table(&self, arr: &[Value], main: Option<&str>) -> String {
         let mut out = String::new();
         if arr.is_empty() {
-            out.push_str(&self.dim(&crate::i18n::t("out.no_currencies")));
+            out.push_str(&self.dim(&crate::i18n::t("out.no_coins")));
             out.push('\n');
             return out;
         }

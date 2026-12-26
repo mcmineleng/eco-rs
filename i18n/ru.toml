@@ -21,7 +21,7 @@
 "ctl.need_json" = "raw требует аргумент JSON"
 "ctl.raw_parse" = "не удалось разобрать JSON для raw: ${var:err}"
 "ctl.raw_missing_action" = "в raw отсутствует action"
-"ctl.currency_need_sub" = "currency требует подкоманду"
+"ctl.coin_need_sub" = "coin требует подкоманду"
 "ctl.bind_need_sub" = "bind требует подкоманду"
 "ctl.unknown_update_opt" = "неизвестная опция update: ${var:opt}"
 "ctl.amount_must_be_int" = "amount должно быть целым числом: ${var:val}"

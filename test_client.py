@@ -22,10 +22,10 @@ async def test_client():
                 "X-Platform-Id": "test-platform"
             }
         ) as websocket:
-            # Send currency.list request
+            # Send coin.list request
             request = {
                 "api_version": "1.0",
-                "action": "currency.list",
+                "action": "coin.list",
                 "data": {},
                 "id": "test-1"
             }

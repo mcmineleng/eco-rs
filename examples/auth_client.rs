@@ -25,10 +25,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     
     let (mut ws_stream, _) = ws_stream.split();
     
-    // Send a currency.list request
+    // Send a coin.list request
     let list_request = r#"{
         "api_version": "1.0",
-        "action": "currency.list",
+        "action": "coin.list",
         "data": {},
         "id": "test-1"
     }"#;
