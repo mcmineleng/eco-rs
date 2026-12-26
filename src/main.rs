@@ -178,60 +178,70 @@ fn parse_ctl(args: &[String]) -> Result<Mode, String> {
 }
 
 fn print_help() {
-    println!(
-        r#"qxeco - 经济系统服务 (服务端 + 控制客户端)
+    use std::collections::HashMap;
+    let mut vars = HashMap::new();
+    vars.insert("sock".to_string(), DEFAULT_CTL_SOCK.to_string());
+    let tr = |key: &str| i18n::t_vars(key, vars.clone());
 
-用法:
-  qxeco --server [--config <path>] [--config-<key>=<值>...]   前台启动服务端
-  qxeco --start-server [--config <path>] [--config-<key>=<值>...]
-                                                             后台启动服务端(孤儿进程)后退出
-  qxeco --ctl [--address <addr>] <子命令> [参数...]          控制客户端
-  qxeco <子命令> [参数...]                                   等同于 --ctl
-
-服务端参数(必须紧跟在 --server/--start-server 之后):
-  --config <path>            指定 config.json 路径
-  --config-<key>=<值>       本次启动覆盖配置项, 可多次
-     例: --config-server.listeners=["127.0.0.1:12345"]
-         --config-server.listeners=["fd:3"]   (继承已监听 fd, systemd socket 激活)
-         --config-auth.token=abc
-
-客户端:
-  --address <addr>          连接地址, 默认 unix:{DEFAULT_CTL_SOCK}
-     TCP:  127.0.0.1:12345
-     Unix: unix:/tmp/123456.sock  或  unix:///tmp/123456.sock
-     Fd:   fd:3              复用已连接的 fd(在其上直接跑 WS)
-  --json                    (兼容保留) JSON 恒定输出到 stdout
-  --no-human-fmt            关闭人类可读输出(默认走 stderr); 管道取 JSON 时常用
-  输出流: JSON→stdout(机器/管道), 人类可读→stderr(人眼); 两者可同时存在
-
-子命令一览:
-  currency list
-  currency get <id>
-  currency create <id> [symbol] [decimals]
-  currency set-main <id>
-  currency update <id> [--symbol S] [--decimals N]
-  currency delete <id>
-  balance <uid> [currency]
-  mint <to> <amount> [currency]
-  burn <from> <to> <amount> [currency]
-  transfer <from> <to> <amount> [currency]
-  tx <uid> [currency] [limit]
-  subscribe <wallet_id> [event_types...]
-  unsubscribe <wallet_id>
-  wallet create [wid] [--default|--no-default] [--platform <pid>]
-  wallet list [--platform <pid>]
-  wallet default <wid> [--platform <pid>]
-  wallet remove [wid] [--platform <pid>]
-  wallet add <puid> [wid] [--platform <pid>]
-  wallet respond <code> <puid> <wid> [--username U] [--nickname N]
-  wallet holders <wid>
-  raw <json>                直接发送一条原始请求
-
-说明: 显式传 --platform <pid> 即以该平台身份代操作; 不传则用连接自身身份。
-      wid/钱包ID 不传时默认操作该 puid 的默认钱包。
-
-环境变量: ECONOMY_CONFIG(默认配置路径), RUST_LOG"#
-    );
+    let lines = [
+        tr("help.about"),
+        String::new(),
+        tr("help.usage"),
+        tr("help.line.server"),
+        tr("help.line.start_server"),
+        tr("help.line.start_server_desc"),
+        tr("help.line.ctl"),
+        tr("help.line.ctl_alias"),
+        String::new(),
+        tr("help.server_params"),
+        tr("help.opt.config"),
+        tr("help.opt.config_key"),
+        tr("help.opt.config_ex1"),
+        tr("help.opt.config_ex2"),
+        tr("help.opt.config_ex3"),
+        String::new(),
+        tr("help.client"),
+        tr("help.opt.address"),
+        tr("help.opt.tcp"),
+        tr("help.opt.unix"),
+        tr("help.opt.fd"),
+        tr("help.opt.json"),
+        tr("help.opt.no_human"),
+        tr("help.opt.streams"),
+        String::new(),
+        tr("help.subcommands"),
+        tr("help.sc.currency_list"),
+        tr("help.sc.currency_get"),
+        tr("help.sc.currency_create"),
+        tr("help.sc.currency_setmain"),
+        tr("help.sc.currency_update"),
+        tr("help.sc.currency_delete"),
+        tr("help.sc.balance"),
+        tr("help.sc.mint"),
+        tr("help.sc.burn"),
+        tr("help.sc.transfer"),
+        tr("help.sc.tx"),
+        tr("help.sc.subscribe"),
+        tr("help.sc.unsubscribe"),
+        tr("help.sc.wallet_create"),
+        tr("help.sc.wallet_list"),
+        tr("help.sc.wallet_default"),
+        tr("help.sc.wallet_remove"),
+        tr("help.sc.wallet_add"),
+        tr("help.sc.wallet_respond"),
+        tr("help.sc.wallet_holders"),
+        tr("help.sc.raw"),
+        String::new(),
+        tr("help.notes"),
+        tr("help.note.platform"),
+        tr("help.note.wid"),
+        String::new(),
+        tr("help.env"),
+        tr("help.env.line"),
+    ];
+    for l in lines {
+        println!("{l}");
+    }
 }
 
 // ---------------- 服务端 ----------------

@@ -88,10 +88,10 @@ impl Renderer {
             .and_then(|c| c.as_str().map(|s| s.to_string()))
             .or_else(|| err.get("code").and_then(|c| c.as_i64().map(|n| n.to_string())))
             .unwrap_or_else(|| "-".to_string());
-        let msg = err.get("message").and_then(Value::as_str).unwrap_or("unknown error");
+        let msg = err.get("message").and_then(Value::as_str).unwrap_or(&crate::i18n::t("out.unknown_error"));
         let mut out = String::new();
-        out.push_str(&format!("{} {}\n", self.red("error"), self.bold(msg)));
-        out.push_str(&format!("  {} {}\n", self.dim("code"), code));
+        out.push_str(&format!("{} {}\n", self.red(&crate::i18n::t("out.error")), self.bold(msg)));
+        out.push_str(&format!("  {} {}\n", self.dim(&crate::i18n::t("out.code")), code));
         if let Some(data) = err.get("data").filter(|d| !d.is_null()) {
             out.push_str(&format!("  {}\n", self.dim(&serde_json::to_string(data).unwrap_or_default())));
         }
@@ -120,10 +120,10 @@ impl Renderer {
                 // wallet.add 发起方拿到的加入请求: { code, expires_at, platform_uid }
                 if map.contains_key("code") && map.contains_key("expires_at") {
                     let mut out = String::new();
-                    out.push_str(&format!("{} {}\n", self.green("invite"), self.bold(map.get("code").and_then(|v| v.as_str()).unwrap_or("-"))));
-                    out.push_str(&format!("  {} {}\n", self.dim("expires_at"), map.get("expires_at").and_then(|v| v.as_i64()).unwrap_or(0)));
+                    out.push_str(&format!("{} {}\n", self.green(&crate::i18n::t("out.invite")), self.bold(map.get("code").and_then(|v| v.as_str()).unwrap_or("-"))));
+                    out.push_str(&format!("  {} {}\n", self.dim(&crate::i18n::t("out.field.expires_at")), map.get("expires_at").and_then(|v| v.as_i64()).unwrap_or(0)));
                     if let Some(pu) = map.get("platform_uid").and_then(|v| v.as_str()) {
-                        out.push_str(&format!("  {} {}\n", self.dim("platform_uid"), pu));
+                        out.push_str(&format!("  {} {}\n", self.dim(&crate::i18n::t("out.field.platform_uid")), pu));
                     }
                     return out;
                 }
@@ -138,14 +138,14 @@ impl Renderer {
     fn render_currency_table(&self, arr: &[Value], main: Option<&str>) -> String {
         let mut out = String::new();
         if arr.is_empty() {
-            out.push_str(&self.dim("(no currencies)"));
+            out.push_str(&self.dim(&crate::i18n::t("out.no_currencies")));
             out.push('\n');
             return out;
         }
         // 表头
         let header = format!(
             "{:<12} {:<6} {:<8} {:>12}  {}",
-            "ID", "SYM", "DECIMALS", "SUPPLY", "CREATED"
+            crate::i18n::t("out.col.id").as_str(), crate::i18n::t("out.col.sym").as_str(), crate::i18n::t("out.col.decimals").as_str(), crate::i18n::t("out.col.supply").as_str(), crate::i18n::t("out.col.created").as_str()
         );
         out.push_str(&self.bold(&header));
         out.push('\n');
@@ -178,7 +178,9 @@ impl Renderer {
                 }
             }
         }
-        out.push_str(&self.dim(&format!("\n(main currency marked with *: {})", main.unwrap_or("(none)"))));
+        let hint = crate::i18n::t("out.main_mark_hint");
+        let m = main.unwrap_or(&crate::i18n::t("out.none"));
+        out.push_str(&self.dim(&format!("\n({}: {})", hint, m)));
         out.push('\n');
         out
     }
@@ -186,11 +188,11 @@ impl Renderer {
     fn render_wallet_table(&self, arr: &[Value], default_id: Option<&str>) -> String {
         let mut out = String::new();
         if arr.is_empty() {
-            out.push_str(&self.dim("(no wallets)"));
+            out.push_str(&self.dim(&crate::i18n::t("out.no_wallets")));
             out.push('\n');
             return out;
         }
-        let header = format!("{:<26} {:<20} {:<10} {}", "WALLET_ID", "PLATFORM_UID", "DEFAULT", "CREATED");
+        let header = format!("{:<26} {:<20} {:<10} {}", crate::i18n::t("out.col.wallet_id").as_str(), crate::i18n::t("out.col.platform_uid").as_str(), crate::i18n::t("out.col.default").as_str(), crate::i18n::t("out.col.created").as_str());
         out.push_str(&self.bold(&header));
         out.push('\n');
         out.push_str(&self.dim(&"-".repeat(header.len())));
@@ -208,13 +210,15 @@ impl Renderer {
                 "{:<26} {:<20} {:<10} {}",
                 wid_cell,
                 self.cyan(puid),
-                if is_def { "yes" } else { "" },
+                if is_def { crate::i18n::t("out.yes") } else { String::new() },
                 self.dim(&format_ts(created))
             );
             out.push_str(&row);
             out.push('\n');
         }
-        out.push_str(&self.dim(&format!("\n(default marked with *: {})", default_id.unwrap_or("(none)"))));
+        let hint = crate::i18n::t("out.default_mark_hint");
+        let d = default_id.unwrap_or(&crate::i18n::t("out.none"));
+        out.push_str(&self.dim(&format!("\n({}: {})", hint, d)));
         out.push('\n');
         out
     }
@@ -223,13 +227,13 @@ impl Renderer {
         let mut out = String::new();
         let wid = map.get("wallet_id").and_then(Value::as_str).unwrap_or("-");
         let is_def = map.get("is_default").and_then(Value::as_bool).unwrap_or(false);
-        out.push_str(&format!("{} {}\n", self.green("wallet"), self.bold(wid)));
+        out.push_str(&format!("{} {}\n", self.green(&crate::i18n::t("out.field.wallet")), self.bold(wid)));
         if let Some(pu) = map.get("platform_uid").and_then(Value::as_str) {
-            out.push_str(&format!("  {} {}\n", self.dim("platform_uid"), pu));
+            out.push_str(&format!("  {} {}\n", self.dim(&crate::i18n::t("out.field.platform_uid")), pu));
         }
-        out.push_str(&format!("  {} {}\n", self.dim("is_default"), if is_def { "yes" } else { "no" }));
+        out.push_str(&format!("  {} {}\n", self.dim(&crate::i18n::t("out.field.is_default")), if is_def { crate::i18n::t("out.yes") } else { crate::i18n::t("out.no") }));
         if let Some(created) = map.get("created_at").and_then(Value::as_i64) {
-            out.push_str(&format!("  {} {}\n", self.dim("created_at"), format_ts(created)));
+            out.push_str(&format!("  {} {}\n", self.dim(&crate::i18n::t("out.field.created_at")), format_ts(created)));
         }
         out
     }
@@ -250,7 +254,7 @@ impl Renderer {
             rendered += 1;
         }
         if rendered == 0 {
-            out.push_str(&self.dim("(empty)"));
+            out.push_str(&self.dim(&crate::i18n::t("out.empty")));
             out.push('\n');
         }
         out
@@ -259,7 +263,7 @@ impl Renderer {
     fn render_generic_list(&self, arr: &[Value]) -> String {
         let mut out = String::new();
         if arr.is_empty() {
-            out.push_str(&self.dim("(empty)"));
+            out.push_str(&self.dim(&crate::i18n::t("out.empty")));
             out.push('\n');
             return out;
         }
@@ -276,7 +280,7 @@ impl Renderer {
     fn render_scalar(&self, v: &Value) -> String {
         match v {
             Value::String(s) => s.clone(),
-            Value::Null => self.dim("null"),
+            Value::Null => self.dim(&crate::i18n::t("out.null")),
             other => other.to_string(),
         }
     }
